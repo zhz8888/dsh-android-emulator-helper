@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, readdir, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRuntime } from '../lib/runtime.js'
@@ -355,4 +355,19 @@ test('a timed-out start kills the wrapped emulator, not just its launcher', { sk
   } finally {
     await killRecordedPid(pidFile)
   }
+})
+
+test('an AVD whose system image ABI cannot run on this host is refused before launch', async () => {
+  const { rt, dataDir } = await fakeRuntime({ config: { bootTimeoutSeconds: { get: () => 1 } } })
+  const avdHome = path.join(dataDir, 'avd')
+  const payload = path.join(avdHome, 'Fake_AVD.avd')
+  await mkdir(payload, { recursive: true })
+  await writeFile(path.join(avdHome, 'Fake_AVD.ini'), 'path=' + payload + '\n', 'utf8')
+  const incompatible = process.arch === 'arm64' ? 'x86_64' : 'arm64-v8a'
+  await writeFile(path.join(payload, 'config.ini'), 'abi.type=' + incompatible + '\n', 'utf8')
+  await assert.rejects(() => startEmulator(rt, {}), (error) => {
+    assert.match(error.message, new RegExp(incompatible))
+    assert.match(error.message, /cannot run on this/)
+    return true
+  })
 })

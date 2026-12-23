@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { splitArgumentLines } from '../lib/util/run.js'
 import { parseAdbDevices, validSerial } from '../lib/providers/device.js'
-import { parseAvds, startedEmulatorCandidates } from '../lib/providers/avd.js'
+import { abiCompatible, parseAvdAbi, parseAvds, startedEmulatorCandidates } from '../lib/providers/avd.js'
 import { inputText, parseUiAutomator } from '../lib/providers/ui.js'
 import { pickApk } from '../lib/providers/build.js'
 import { projectWarnings } from '../lib/providers/project.js'
@@ -249,4 +249,21 @@ test('a device serial is reduced to a filesystem-safe filename fragment', async 
   const { fileSafe } = await import('../lib/providers/screenshot.js')
   assert.equal(fileSafe('emulator-5554'), 'emulator-5554')
   assert.equal(fileSafe('192.168.1.5:5555'), '192.168.1.5_5555')
+})
+
+test('AVD config.ini abi.type is parsed, tolerating junk and blanks', () => {
+  assert.equal(parseAvdAbi('abi.type=arm64-v8a\ntarget=android-35\n'), 'arm64-v8a')
+  assert.equal(parseAvdAbi('hw.cpu.arch = x86_64\nabi.type = x86_64 '), 'x86_64')
+  assert.equal(parseAvdAbi('abi.type=\nnoise'), undefined)
+  assert.equal(parseAvdAbi(''), undefined)
+})
+
+test('host ABI compatibility refuses the two QEMU2-hard combinations', () => {
+  assert.equal(abiCompatible('arm64-v8a', 'arm64'), true)
+  assert.equal(abiCompatible('x86_64', 'arm64'), false)
+  assert.equal(abiCompatible('x86', 'arm64'), false)
+  assert.equal(abiCompatible('x86_64', 'x64'), true)
+  assert.equal(abiCompatible('arm64-v8a', 'x64'), false)
+  assert.equal(abiCompatible('armeabi-v7a', 'x64'), false)
+  assert.equal(abiCompatible(undefined, 'x64'), true, 'unknown ABI is left to the emulator')
 })

@@ -748,17 +748,78 @@ test('an unknown AVD name is refused instead of falling back to the first AVD', 
   assert.deepEqual(await argvs(paths.spawnArgv), [], 'no emulator may be spawned for an AVD that does not exist')
 })
 
-test('the configured default AVD may still fall back to the first one', async () => {
-  // The fallback stays for the case it was written for: nothing was asked for
-  // by name, so any AVD is an acceptable answer.
+test('a configured default that matches no AVD refuses to guess among several', async () => {
+  // The fallback to the first AVD is only safe when there is exactly one
+  // candidate (or when no name was asked for at all). With several installed,
+  // starting an arbitrary one would silently target a different emulator.
   const { rt, paths } = await toolchain({
     adb: ADB_EMPTY,
     emulator: EMULATOR_WARNS('Alpha_AVD', 'Beta_AVD'),
   })
   rt.settings.defaultAvd = 'Not_Installed_Anymore'
+  await assert.rejects(() => startEmulator(rt, {}), /was not found and multiple AVDs are installed: Alpha_AVD, Beta_AVD/)
+  assert.deepEqual(await argvs(paths.spawnArgv), [], 'no emulator may be spawned when the default is ambiguous')
+})
+
+test('a unique substring of the configured default still resolves', async () => {
+  const { rt, paths } = await toolchain({
+    adb: ADB_EMPTY,
+    emulator: EMULATOR_WARNS('Alpha_AVD', 'Beta_AVD'),
+  })
+  rt.settings.defaultAvd = 'Beta'
   await assert.rejects(() => startEmulator(rt, {}), /exited during startup/)
   const [argv] = await argvs(paths.spawnArgv)
-  assert.deepEqual(argv, ['-avd', 'Alpha_AVD'])
+  assert.deepEqual(argv, ['-avd', 'Beta_AVD'])
+})
+
+test('a substring of the configured default is refused when it matches several AVDs', async () => {
+  const { rt, paths } = await toolchain({
+    adb: ADB_EMPTY,
+    emulator: EMULATOR_WARNS('Pixel_8', 'Pixel_10'),
+  })
+  rt.settings.defaultAvd = 'Pixel'
+  await assert.rejects(() => startEmulator(rt, {}), /matches more than one AVD: Pixel_8, Pixel_10/)
+  assert.deepEqual(await argvs(paths.spawnArgv), [])
+})
+
+test('pickDevice refuses to guess between multiple ready emulators', async () => {
+  const { rt } = await toolchain({
+    adb: (p) => adbBody({ argvFile: p.argvFile, devices: [
+      'emulator-5554          device product:sdk model:sdk device:emu transport_id:1',
+      'emulator-5556          device product:sdk model:sdk device:emu transport_id:2',
+    ] }),
+  })
+  await assert.rejects(() => pickDevice(rt, {}), /Multiple Android emulators are ready: emulator-5554, emulator-5556/)
+})
+
+test('pickDevice refuses to guess between multiple ready physical devices', async () => {
+  const { rt } = await toolchain({
+    adb: (p) => adbBody({ argvFile: p.argvFile, devices: [
+      'phone-A          device usb:1 transport_id:1',
+      'phone-B          device usb:2 transport_id:2',
+    ] }),
+  })
+  await assert.rejects(() => pickDevice(rt, {}), /Multiple Android devices are ready: phone-A, phone-B/)
+})
+
+test('ensureDevice refuses a serial paired with a different avd name', async () => {
+  const { rt } = await toolchain({
+    adb: (p) => adbBody({ argvFile: p.argvFile, devices: [EMULATOR_DEVICE], avdName: 'Pixel_10' }),
+  })
+  await assert.rejects(
+    () => ensureDevice(rt, { serial: 'emulator-5554', avd: 'Pixel_9' }),
+    /is running AVD "Pixel_10", not the requested AVD "Pixel_9"/,
+  )
+  const ok = await ensureDevice(rt, { serial: 'emulator-5554', avd: 'Pixel_10' })
+  assert.equal(ok.serial, 'emulator-5554')
+})
+
+test('ensureDevice refuses an avd name when the serial belongs to a physical device', async () => {
+  const { rt } = await toolchain({ adb: (p) => adbBody({ argvFile: p.argvFile, devices: [USB_DEVICE] }) })
+  await assert.rejects(
+    () => ensureDevice(rt, { serial: 'R58M12ABCDE', avd: 'Pixel_10' }),
+    /is not an emulator, so it cannot be the requested AVD "Pixel_10"/,
+  )
 })
 
 test('a stale configured serial fails instead of starting another emulator', async () => {
