@@ -704,11 +704,9 @@ test('describe names a dump that reported an error on stdout while exiting 0', a
   })
 })
 
-// Skipped on Windows: the wedged fake is a grandchild of the `.cmd` launcher,
-// `run()` terminates only the launcher, and the surviving fake holds the stdout
-// pipe open, so the test runner's file process never exits. The dump-to-error
-// mapping itself is still exercised on every platform by the other three modes.
-test('a dump that wedges is reported as a dump failure, not an adb timeout', { skip: process.platform === 'win32', timeout: 30_000 }, async () => {
+// The wedged fake is a grandchild of the `.cmd` launcher. On Windows the timeout
+// now uses taskkill /T /F, so the whole tree is gone and the runner's pipe closes.
+test('a dump that wedges is reported as a dump failure, not an adb timeout', { timeout: 30_000 }, async () => {
   // A hung `uiautomator` leaves only the shell's timeout behind:
   //   `<adb> timed out with no output`
   // That is truthful but has nothing to act on, and it reads as a dead adb
