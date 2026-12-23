@@ -4,7 +4,7 @@
 
 [![npm version](https://img.shields.io/npm/v/@zhz8888/dsh-android-emulator-helper.svg)](https://www.npmjs.com/package/@zhz8888/dsh-android-emulator-helper)
 [![license: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
-[![target: DSH](https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.1-blue.svg)](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
+[![target: DSH](https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.1-blue.svg)](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
 
 把 ZCode 官方 `android-emulator@0.1.0` 插件移植为 **DSH（DeepSeek Harness）原生插件**：原有 23 个 MCP 工具全部保留为 DSH 原生工具，并新增一个**参数表单**，渲染在「插件」页该插件那一行自己的页面上（插件 → 已安装插件 → Android 模拟器助手 → **配置**），让 SDK、模拟器、系统镜像、构建与输出目录等参数在应用里配置，而不是靠环境变量；打开并保存 **在「设置」中显示** 开关后，同一张表单也会作为一节出现在「设置」对话框里，并带有自己的 Android 描线图标。
 
@@ -55,7 +55,7 @@
 | JDK | `jdkMajor`（默认 `17`）决定构建用哪个 JDK；本机没有该主版本时使用最接近的一个，生成工程的 JVM target 跟随实际使用的 JDK 并钳制在 [17, 21]。 |
 | Gradle | `android_create_app` 会写入内置的 Gradle 8.11.1 wrapper（`gradlew`、`gradlew.bat`、`gradle/wrapper/`）；首次构建若缓存中没有该发行版会先下载，因此无需全局 Gradle。`android_build_app` 优先用工程自带的 `./gradlew`，没有就用 `PATH` 里的 `gradle`；为手写工程生成的 wrapper 固定为本机已安装的 Gradle 版本，但不低于 **8.9**（模板内置的 Android Gradle Plugin 8.7.3 接受的最低版本）。 |
 | 一台设备或一个 AVD | 已连接设备，或一个可启动的 AVD；`autoStartEmulator` 决定工具能否自行启动模拟器。 |
-| Node.js ≥ 22 | DSH 宿主运行时。 |
+| Node.js `^24.22.3` 或 `>=26.13.1` | DSH 0.3 宿主运行时。 |
 
 `android_preflight` 会逐项检查上表并给出修复建议；插件页的 **检测环境** 按钮跑的是同一套检查。
 
@@ -67,7 +67,7 @@ dsh plugin --profile <profile> add @zhz8888/dsh-android-emulator-helper
 
 **DSH Desktop**：`desktop` profile 由 Electron 应用独占管理——请在 **插件** 页里添加 `@zhz8888/dsh-android-emulator-helper`，并启用它创建的那一行。重载或重启后，打开 **插件 → 已安装插件 → Android 模拟器助手**，点它那一行的 **配置**：参数表单就在该行自己的页面上，且只有当 host 半侧真正提供该设置命名空间时它才会出现。打开并保存 **在「设置」中显示** 后，同一张表单也会作为一节出现在「设置」对话框里。
 
-发布包内含插件需要的一切——host 半侧、浏览器 bundle、内置 skill 与 `locale/` 词条——且安装期不编译任何东西，因此没有构建审批环节。`@deepseek-ai/cordis`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/schemastery` 都是**由宿主提供的 peer 依赖**，插件不会带入第二份副本，本身**没有任何运行时依赖**；DSH 的兼容性闸门会拿 `@deepseek-ai/dsh*` 的 peer 区间与运行版本比对，不匹配直接拒装。
+发布包内含插件需要的一切——host 半侧、浏览器 bundle、内置 skill 与 `locale/` 词条——且安装期不编译任何东西，因此没有构建审批环节。`@deepseek-ai/cordis`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/schemastery` 都是**由宿主提供的 peer 依赖**，插件不会带入第二份副本，本身**没有任何运行时依赖**；DSH 的插件兼容性闸门会检查声明的 `engines.dsh` 区间（只有它缺失时才回落到 `@deepseek-ai/dsh*` 的 peer 区间），不匹配就拒绝加载。
 
 > 同一个包只能挂载一次。`dsh plugin add` 会把这一行记进 `dsh.profile.bundles`；再往 profile 自己的 `cordis.patch.yml` 里手加同一行，会让所有工具名二次注册并在加载期报错。
 
@@ -82,16 +82,16 @@ dsh plugin --profile <profile> remove @zhz8888/dsh-android-emulator-helper      
 
 ### 版本闸门
 
-DSH 兼容范围是 **`>=0.2.2-rc.1`——只有下界，没有上界**，三处声明逐字一致（`peerDependencies`、`engines.dsh`、`dsh.compatibility.dsh`）：低于下界的运行时会**直接拒绝安装**，同时未来的稳定版都不会被排除。下界即本插件「插件」页配置所构建并验证过的版本，而且它是实打实的下界而非形式：0.2.2 改动了本插件用到的三个 harness API（解析后的配置移到 `fiber.effectiveConfig`、工具执行器变成独立挂载的一行、`tools.execute` 改为批量调用），更旧的运行时会直接失败而不是降级。
+DSH 兼容范围是 **`>=0.3.0-rc.1`——只有下界，没有上界**，三处声明逐字一致（`peerDependencies`、`engines.dsh`、`dsh.compatibility.dsh`）：低于下界的运行时会**被拒绝**，同时未来的 harness 版本都不会被排除。DSH 的插件加载器在 `engines.dsh` 存在时会读取它（把预发布纳入比较）并只由该区间决定；peer 区间仍由 pnpm 在安装期解析。下界即本插件的测试套件、一致性闸门、类型闸门与真实注册表挂载所验证的版本，而且它是实打实的下界而非形式：0.3.0 一线用根工具注册表（`@deepseek-ai/dsh-tool-registry-native`）取代了原生工具执行器，浏览器半侧运行在 React 19 上，并要求 Node.js `^24.22.3 || >=26.13.1`；0.3.0-rc.1 的工具链 peer 于 `@deepseek-ai/cordis ~4.2.0`，并依赖 `@deepseek-ai/schemastery ~3.20.0`，所以本插件的 peer 下界相应为 `>=4.2.0` 与 `>=3.20.0`。更旧的运行时会直接失败而不是降级。
 
-只有一个 node-semver 细节绕不开：`0.2.3-alpha.1` 这类**新元组的预发布**在 npm/pnpm 的默认规则下不被放行，安装会失败。此时二选一——给范围补一条该元组的分支（`">=0.2.2-rc.1 <0.2.3-0 || >=0.2.3-0"`），或让 pnpm 放宽 peer 校验：
+只有一个 node-semver 细节绕不开：`0.3.1-alpha.1` 这类**新元组的预发布**在 npm/pnpm 的默认规则下不被放行，安装会失败。此时二选一——给范围补一条该元组的分支（`">=0.3.0-rc.1 <0.3.1-0 || >=0.3.1-0"`），或让 pnpm 放宽 peer 校验：
 
 ```bash
 dsh plugin --profile <profile> add @zhz8888/dsh-android-emulator-helper \
   --config.strict-peer-dependencies=false
 ```
 
-稳定版中不低于下界的版本（`0.2.2`、`0.3.0`、`1.0.0`…）不受这个细节影响，一律放行。
+稳定版中不低于下界的版本（`0.3.0`、`1.0.0`…）不受这个细节影响，一律放行。
 
 ## 配置页面
 

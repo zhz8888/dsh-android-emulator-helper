@@ -4,7 +4,7 @@
 
 [![npm version](https://img.shields.io/npm/v/@zhz8888/dsh-android-emulator-helper.svg)](https://www.npmjs.com/package/@zhz8888/dsh-android-emulator-helper)
 [![license: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
-[![target: DSH](https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.1-blue.svg)](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
+[![target: DSH](https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.1-blue.svg)](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
 
 A DeepSeek Harness (DSH) native port of the official ZCode `android-emulator@0.1.0` plugin: all 23 original MCP tools preserved as native DSH tools, plus a **parameter page on the plugin row's own page** in the Plugins panel (Plugins → Installed plugins → Android Emulator Helper → **Configure**) that edits the SDK, emulator, system-image, build and output parameters in-app instead of through environment variables, and **the same page as a section in the Settings dialog** once its **Show in Settings** switch is on and saved, with its own line-art Android icon.
 
@@ -55,7 +55,7 @@ On a machine with an Android SDK, a JDK and DSH installed:
 | JDK | `jdkMajor` (`17` by default) selects the JDK a build runs on; the nearest installed JDK is used when that major is missing, and the generated project's JVM target follows the JDK in use and is clamped to [17, 21]. |
 | Gradle | `android_create_app` writes the bundled Gradle 8.11.1 wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/`); the first build downloads that distribution if it is not cached, so no global Gradle is needed. `android_build_app` uses the project's `./gradlew` when it has one and `gradle` from `PATH` otherwise; a wrapper generated for a hand-written project is pinned to the installed Gradle's version but never below **8.9**, the floor the bundled Android Gradle Plugin 8.7.3 accepts. |
 | A device or an AVD | An attached device, or an AVD to boot; `autoStartEmulator` decides whether the tools may boot one themselves. |
-| Node.js ≥ 22 | The DSH host runtime. |
+| Node.js `^24.22.3` or `>=26.13.1` | The DSH 0.3 host runtime. |
 
 `android_preflight` checks every item above and prints a fix for each failure; the plugin page's **Run diagnostic** button runs the same checks.
 
@@ -67,7 +67,7 @@ dsh plugin --profile <profile> add @zhz8888/dsh-android-emulator-helper
 
 **DSH Desktop**: the `desktop` profile belongs to the Electron app — open **Plugins**, add `@zhz8888/dsh-android-emulator-helper` there, and enable the row it creates. After a reload or restart, open **Plugins → Installed plugins → Android Emulator Helper** and click **Configure** on its row: the parameter form is on that row's own page, and only appears while the host half actually serves this plugin's settings namespace. With **Show in Settings** on and saved, the same form is also a section in the Settings dialog.
 
-The published tarball contains everything the plugin needs — the host half, the browser bundle, the bundled skill and the `locale/` entries — and nothing is compiled at install time, so no build approval step is involved. `@deepseek-ai/cordis`, `@deepseek-ai/dsh-tools` and `@deepseek-ai/schemastery` are **peer dependencies** provided by the harness, so the plugin pulls in no second copy and has **no runtime dependencies** of its own; DSH's compatibility gate compares the `@deepseek-ai/dsh*` peer ranges against the running version and refuses to install on a mismatch.
+The published tarball contains everything the plugin needs — the host half, the browser bundle, the bundled skill and the `locale/` entries — and nothing is compiled at install time, so no build approval step is involved. `@deepseek-ai/cordis`, `@deepseek-ai/dsh-tools` and `@deepseek-ai/schemastery` are **peer dependencies** provided by the harness, so the plugin pulls in no second copy and has **no runtime dependencies** of its own; DSH's plugin compatibility gate checks the declared `engines.dsh` range (falling back to the `@deepseek-ai/dsh*` peer ranges only when it is absent) and refuses to load on a mismatch.
 
 > Mount the package exactly once. `dsh plugin add` records the row in `dsh.profile.bundles`; adding a second row for the same package in the profile's own `cordis.patch.yml` registers every tool name twice and fails at the loader.
 
@@ -82,16 +82,16 @@ Settings live in the profile, not in the package, so both commands leave them in
 
 ### Version gate
 
-The DSH compatibility range is **`>=0.2.2-rc.1`, a lower bound only**, declared identically in `peerDependencies`, `engines.dsh` and `dsh.compatibility.dsh`: a runtime below it is refused at install time, and no future harness release is excluded. The floor is the release this plugin's Plugins-page configuration was built and verified against, and it is a real floor rather than a formality — 0.2.2 moved three harness APIs this plugin uses (the resolved config moved to `fiber.effectiveConfig`, the tool executor became its own mounted row, and `tools.execute` now takes a batch), so an older runtime fails rather than degrading.
+The DSH compatibility range is **`>=0.3.0-rc.1`, a lower bound only**, declared identically in `peerDependencies`, `engines.dsh` and `dsh.compatibility.dsh`: a runtime below it is refused, and no future harness release is excluded. DSH's plugin loader reads `engines.dsh` when it is present (with prereleases included) and lets that range decide alone; the peer ranges are still what pnpm resolves at install. The floor is the release this plugin's test suite, consistency gate, type gate and real-registry mount are verified against, and it is a real floor rather than a formality — the 0.3.0 line replaced the native tool executor with the root tool registry (`@deepseek-ai/dsh-tool-registry-native`), runs the browser half on React 19, and requires Node.js `^24.22.3 || >=26.13.1`; the 0.3.0-rc.1 toolchain peers on `@deepseek-ai/cordis ~4.2.0` and pulls `@deepseek-ai/schemastery ~3.20.0`, so this plugin's peer floors are `>=4.2.0` and `>=3.20.0`. An older runtime fails rather than degrading.
 
-One node-semver detail survives — a **new tuple's** prerelease such as `0.2.3-alpha.1` is not admitted by npm's and pnpm's default rules, so that install fails until either the range gains a branch for the tuple (`">=0.2.2-rc.1 <0.2.3-0 || >=0.2.3-0"`) or the peer check is skipped:
+One node-semver detail survives — a **new tuple's** prerelease such as `0.3.1-alpha.1` is not admitted by npm's and pnpm's default rules, so that install fails until either the range gains a branch for the tuple (`">=0.3.0-rc.1 <0.3.1-0 || >=0.3.1-0"`) or the peer check is skipped:
 
 ```bash
 dsh plugin --profile <profile> add @zhz8888/dsh-android-emulator-helper \
   --config.strict-peer-dependencies=false
 ```
 
-Stable releases at or above the floor (`0.2.2`, `0.3.0`, `1.0.0`, …) are unaffected and always admitted.
+Stable releases at or above the floor (`0.3.0`, `1.0.0`, …) are unaffected and always admitted.
 
 ## Configuration page
 

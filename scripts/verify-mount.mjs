@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolRuntime, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistryPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import * as plugin from '../lib/index.js'
 import { FIELD_KEYS } from '../lib/settings.js'
 
@@ -53,27 +53,26 @@ ctx.provide('systemPrompt', {
   },
 })
 
-// The runtime takes no config of its own in DSH 0.2.2: `mode` and
-// `maxParallelSubCalls` are `z.never()` there — the executor is chosen by
-// mounting a native or PTC executor, not by a switch — so passing either one
-// fails validation before the plugin is even reached.
+// The runtime takes no config of its own: `mode` and `maxParallelSubCalls` are
+// `z.never()` — the tool root is chosen by mounting a native or PTC registry,
+// not by a switch — so passing either one fails validation before the plugin is
+// even reached.
 const runtimeFiber = ctx.plugin(ToolRuntime, {})
 await runtimeFiber
 check('the real ToolRuntime mounted', ctx.get('tools') !== undefined)
 
-// DSH 0.2.2 also made the executor a separate row: the registry refuses to
+// DSH 0.3.0 puts tool execution in a root registry: the registry refuses to
 // describe or dispatch anything until one is mounted, so the deployment's own
-// native executor is mounted here exactly as `dsh-base` mounts it. Without it
-// every dispatch below would fail with TOOL_EXECUTOR_UNAVAILABLE rather than
+// native registry is mounted here exactly as `dsh-base` mounts it. Without it
+// every dispatch below would fail with TOOL_REGISTRY_UNAVAILABLE rather than
 // exercising the plugin.
 //
-// The package is mounted as its own plugin object rather than as the bare
-// `NativeToolExecutor` class: the class reads `ctx.tools` in its constructor,
-// and only the package's `inject: ['tools']` declaration makes that service
-// available at construction time.
-const executorFiber = ctx.plugin(NativeToolExecutorPlugin, {})
-await executorFiber
-check('the native tool executor mounted', true)
+// The package is mounted as its own plugin object, not as the bare
+// `NativeToolRegistry` class: its own `inject: ['tools']` declaration makes
+// `ctx.tools` available when its `apply` installs the native root.
+const registryFiber = ctx.plugin(NativeToolRegistryPlugin, {})
+await registryFiber
+check('the native tool registry mounted', true)
 
 // `ctx.plugin` re-validates against Config, so hand it the RAW config (a
 // pre-parsed volatile object would fail validation).
@@ -205,10 +204,10 @@ let call = 0
 /**
  * Dispatch one call through the real registry and return its settled result.
  *
- * DSH 0.2.2 changed `tools.execute` from a single call to a batch: it takes
- * `{ calls: [...] }` and answers `{ results: [{ callId, result }] }`. The
- * executor is what owns that shape, so this helper is the one place the gate
- * adapts to it — every assertion below still reads a single tool's result.
+ * `tools.execute` takes a batch: `{ calls: [...] }` and answers
+ * `{ results: [{ callId, result }] }`. The registry root is what owns that
+ * shape, so this helper is the one place the gate adapts to it — every
+ * assertion below still reads a single tool's result.
  *
  * @param {{name: string, arguments: Record<string, unknown>, callId: string}} request - the call to dispatch.
  * @returns {Promise<Record<string, any>>} the settled result for that call.

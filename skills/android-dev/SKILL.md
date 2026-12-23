@@ -45,7 +45,8 @@ actually need is:
   8.9, the floor the bundled Android Gradle Plugin 8.7.3 accepts).
 - **A device or an AVD** — an attached USB device, or an AVD to boot.
   `emulator` and `avdmanager` are only needed for emulator work.
-- **Node.js ≥ 22** — the DSH host runtime, which the harness provides.
+- **Node.js `^24.22.3` or `>=26.13.1`** — the DSH 0.3 host runtime, which
+  the harness provides.
 
 ## Default Workflow
 

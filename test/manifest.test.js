@@ -210,7 +210,7 @@ test('every official package the shipped source imports is a peer dependency', (
   //
   // Only `lib/` is the shipped source. `scripts/` is development tooling that
   // never enters the tarball, so a package it imports to *drive* the harness —
-  // the native tool executor `verify-mount` mounts, for instance — is a
+  // the native tool registry `verify-mount` mounts, for instance — is a
   // devDependency, not a contract the installed plugin has with its host.
   assert.equal(manifest.dependencies, undefined)
   const imported = officialImports('lib')
@@ -248,17 +248,17 @@ test('the compatibility-gate peers carry no upper bound', () => {
 })
 
 test('the DSH range is declared identically in all three places', () => {
-  // Only the peer range is enforced: `dsh plugin add` resolves the
-  // `@deepseek-ai/dsh*` peers, while the harness reads neither `engines.dsh` nor
-  // `dsh.compatibility` today. A requirement that is documented but declared
-  // somewhere else is worse than none, so the three copies are compared here and
-  // `dshReleases` records the release actually exercised: 0.2.2-rc.1, the floor
-  // and the release the Plugins-page page was built and verified against.
+  // DSH's plugin loader reads `engines.dsh` when present (with prereleases
+  // included) and lets that range decide alone; pnpm still resolves the
+  // `@deepseek-ai/dsh*` peers for install, and `dsh.compatibility` is descriptive
+  // metadata. A requirement that is documented but declared somewhere else is
+  // worse than none, so the three copies are compared here and `dshReleases`
+  // records the release actually exercised: 0.3.0-rc.1, which is also the floor.
   const range = manifest.peerDependencies['@deepseek-ai/dsh-tools']
-  assert.equal(range, '>=0.2.2-rc.1')
+  assert.equal(range, '>=0.3.0-rc.1')
   assert.equal(manifest.engines.dsh, range)
   assert.equal(manifest.dsh.compatibility.dsh, range)
-  assert.deepEqual(manifest.dsh.compatibility.dshReleases, { '0.2.2-rc.1': 'compatible' })
+  assert.deepEqual(manifest.dsh.compatibility.dshReleases, { '0.3.0-rc.1': 'compatible' })
   assert.match(range, /^>=/, 'the DSH requirement must state a lower bound only')
 })
 

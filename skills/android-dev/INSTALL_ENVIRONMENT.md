@@ -32,8 +32,8 @@ What the tools need, and what only some workflows need:
   floor the bundled Android Gradle Plugin 8.7.3 accepts.
 - **`emulator` and one AVD** — emulator workflows only. A ready USB device
   satisfies every device tool; `avdmanager` is only needed to create an AVD.
-- **Node.js ≥ 22** — the DSH host runtime, which the harness provides. The
-  plugin itself needs DSH ≥ 0.2.2-rc.1.
+- **Node.js `^24.22.3` or `>=26.13.1`** — the DSH 0.3 host runtime, which the
+  harness provides. The plugin itself needs DSH ≥ 0.3.0-rc.1.
 
 ## Configurable Defaults
 

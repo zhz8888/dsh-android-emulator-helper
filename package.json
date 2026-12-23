@@ -61,9 +61,9 @@
       ]
     },
     "compatibility": {
-      "dsh": ">=0.2.2-rc.1",
+      "dsh": ">=0.3.0-rc.1",
       "dshReleases": {
-        "0.2.2-rc.1": "compatible"
+        "0.3.0-rc.1": "compatible"
       }
     }
   },
@@ -77,22 +77,26 @@
     "link:dsh-deps": "node scripts/link-dsh-deps.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.1.0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1",
-    "@deepseek-ai/schemastery": ">=3.19.0"
+    "@deepseek-ai/cordis": ">=4.2.0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1",
+    "@deepseek-ai/schemastery": ">=3.20.0"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.1",
-    "@types/node": "22.20.0",
-    "@types/react": "^18.3.31",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "3.20.0",
+    "@types/node": "24.19.5",
+    "@types/react": "~19.3.0",
+    "@types/react-dom": "~19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "6.0.3"
   },
   "engines": {
-    "node": ">=22",
-    "dsh": ">=0.2.2-rc.1"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.1"
   },
   "packageManager": "pnpm@11.8.0"
 }

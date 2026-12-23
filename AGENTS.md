@@ -112,7 +112,7 @@ Four constraints shape that layout:
    is also the switch that enables every other language file, so it cannot be
    dropped in favour of `zh.json`.
 4. **A plugin's own configuration belongs on the Plugins page, and only
-   optionally in Settings**: DSH 0.2.x expects a plugin that owns a page to
+   optionally in Settings**: DSH expects a plugin that owns a page to
    register it into the Plugins page's `plugins.row.config` keyed slot, and that
    registration is unconditional. The row slot is what gives the plugin's one
    row a **Configure** control, so the parameters open on a page of their own
@@ -274,52 +274,69 @@ in the two READMEs and in the marketplace copy.
 
 ## The DSH requirement is one range, declared three times
 
-`>=0.2.2-rc.1`, a lower bound only, is written identically in
+`>=0.3.0-rc.1`, a lower bound only, is written identically in
 `peerDependencies['@deepseek-ai/dsh-tools']`, `engines.dsh` and
 `dsh.compatibility.dsh`; `dsh.compatibility.dshReleases` names the release the
-plugin was actually exercised against: `0.2.2-rc.1`, which is also the floor —
-the release the Plugins-page configuration was built and verified on. Only the
-peer range is enforced — `dsh plugin add` resolves the `@deepseek-ai/dsh*`
-peers, while the harness reads neither `engines.dsh` nor `dsh.compatibility`
-today — so the three copies are compared by `test/manifest.test.js` instead of
-being left to trust.
+plugin was actually exercised against: `0.3.0-rc.1`, which is also the floor.
+The harness reads `engines.dsh` when present — with prereleases included — and
+lets that range decide alone; it falls back to the `@deepseek-ai/dsh*` peer
+ranges only when `engines.dsh` is absent. pnpm also resolves every peer at
+install, and `dsh.compatibility` remains descriptive metadata. The three copies
+are compared by `test/manifest.test.js` instead of being left to trust.
 
 Never add an upper bound. `^`/`~`/`<` would mean re-releasing this plugin every
 time the harness bumps a major, and a `^` range additionally drops the
 prereleases of the next version tuple, which is what makes pnpm fail an install
 the harness would have allowed. `cordis` and `schemastery` are widened for the
-same reason: the gate reads only the `@deepseek-ai/dsh*` peers, but pnpm still
-resolves every peer. `@deepseek-ai/cordis`'s floor moves with the DSH floor, not
-with this plugin: the 0.2.2-rc.1 packages peer on `~4.1.0`, so this package
-requires `>=4.1.0` — still a lower bound only. `schemastery` follows the same
-rule and sits at `>=3.19.0`, the version that release ships.
+same reason: pnpm resolves every peer even though the loader reads only
+`engines.dsh`. `@deepseek-ai/cordis`'s floor moves with the DSH floor, not with
+this plugin: the 0.3.0-rc.1 packages peer on `~4.2.0`, so this package requires
+`>=4.2.0` — still a lower bound only. `schemastery` follows the same rule and
+sits at `>=3.20.0`, the floor that release ships. All three are also pinned to
+those exact floor versions in `devDependencies` (`@deepseek-ai/cordis@4.2.0`,
+`@deepseek-ai/dsh-tools@0.3.0-rc.1`, `@deepseek-ai/schemastery@3.20.0`) so the
+local gates run against the documented minimum instead of whatever newest
+version happens to satisfy the lower bounds.
 
-### What the 0.2.2 floor actually changed
+### What the 0.3.0 floor actually changed
 
-The floor is not a formality: three harness APIs this repository uses moved, and
-each one is a hard failure rather than a degradation, which is why the floor
-moved with them.
+The floor is not a formality: the 0.3.0 line moved the root tool registry, the
+client runtime and the Node.js requirement, and each one is a hard failure
+rather than a degradation, which is why the floor moved with them.
 
-- **`fiber.config` is the raw input now.** Cordis 4.1 split the resolved object
-  out into `fiber.effectiveConfig`; `config` holds what the entry was mounted
-  with, which is `{}` when the schema supplies every default. A fixture that
-  reads `fiber.config` to get the 18 volatile references gets nothing.
-  `test/routes-integration.test.js` reads `effectiveConfig`.
-- **The tool executor is its own row.** `@deepseek-ai/dsh-tools` no longer
-  accepts `mode` — it is `z.never()` — and the registry throws
-  `TOOL_EXECUTOR_UNAVAILABLE` until a native or PTC executor is mounted, exactly
-  as `dsh-base` mounts `@deepseek-ai/dsh-tool-executor-native`. `verify-mount`
-  mounts that package as a plugin object (its own `inject: ['tools']` is what
-  makes `ctx.tools` readable in the executor's constructor).
-- **`tools.execute` takes a batch.** It is `{ calls: [{ id, name, arguments }] }`
-  answering `{ results: [{ callId, result }] }`, not a single call. The mount
-  script adapts in one `dispatch()` helper so every assertion still reads one
-  tool's result.
+- **The native tool registry is a root package.** DSH 0.3.0 no longer ships
+  `@deepseek-ai/dsh-tool-executor-native`; the root registry is
+  `@deepseek-ai/dsh-tool-registry-native`, mounted as its own plugin object
+  (its `apply(ctx)` calls `ctx.tools.setRoot(new NativeToolRegistry())`). The
+  registry refuses to describe or dispatch anything until a root is mounted,
+  with `TOOL_REGISTRY_UNAVAILABLE`. `verify-mount` mounts that package exactly
+  as `dsh-base` does.
+- **The client runtime is React 19.** The browser half is rendered against
+  React 19.3.1 and `react-dom/server`, and type-checked against
+  `@types/react` / `@types/react-dom` 19.3. `lib/client.js` uses only APIs
+  still present in React 19.
+- **Node.js is `^24.22.3 || >=26.13.1`.** DSH 0.3.0's own `engines.node`
+  requires it, and this package mirrors the range. The dev toolchain uses
+  `@types/node@24.19.5`.
+- **The primitives package is an `immediately` Client package.** Its package
+  root is now the empty Host `apply`; the React primitives live in the browser
+  `lib/client.js` and are exported at `./client`. The type-only root import
+  still resolves to the client declarations.
+  `@deepseek-ai/dsh-client-ui-primitives` stays pinned to the exact floor
+  version `0.3.0-rc.1`.
+- **`fiber.config` is still the raw input.** Cordis 4.1 split the resolved
+  object out into `fiber.effectiveConfig`; `config` holds what the entry was
+  mounted with. `test/routes-integration.test.js` reads `effectiveConfig`.
+- **`tools.execute` still takes a batch.** It is
+  `{ calls: [{ id, name, arguments }] }` answering
+  `{ results: [{ callId, result }] }`, not a single call. The mount script
+  adapts in one `dispatch()` helper so every assertion still reads one tool's
+  result.
 
-`@deepseek-ai/dsh-tool-executor-native` is a **devDependency**, not a peer: only
-`scripts/verify-mount.mjs` imports it, and `scripts/` never ships. The manifest
-test enforces the split — `lib/` imports must be peers, `scripts/` imports must
-be peers or devDependencies.
+`@deepseek-ai/dsh-tool-registry-native` is a **devDependency**, not a plugin
+peer: only `scripts/verify-mount.mjs` imports it, and `scripts/` never ships.
+The manifest test enforces the split — `lib/` imports must be peers, `scripts/`
+imports must be peers or devDependencies.
 
 ## Registry constraints that shape the tools
 
@@ -460,7 +477,7 @@ and refusals were deliberately strengthened:
 
 `uiautomator dump` is a **singleton on the device**: while one dump runs, a
 second one on the same device ends it, and the loser sees adb exit 137 with no
-output at all. The DSH tool executor runs a batch of calls concurrently, so a
+output at all. The DSH tool registry runs a batch of calls concurrently, so a
 model that asked for two `android_ui_describe` calls in one batch lost one of
 them every time — and the message it lost them with blamed the screen, which
 was perfectly fine.
@@ -656,11 +673,13 @@ business. The strictness flags are `strict` plus `noUncheckedIndexedAccess`,
 `noImplicitOverride`.
 
 The toolchain that makes this possible is a devDependency, not a runtime
-dependency: `typescript@6.0.3`, `@types/node@22.20.0` and `@types/react@18`
-give the checker real declarations, and
-`@deepseek-ai/dsh-client-ui-primitives@0.2.2-rc.1` gives it the real
-primitives — pinned to that exact version, because its `latest` dist-tag still
-points at a stale release whose types do not match the runtime API.
+dependency: `typescript@6.0.3`, `@types/node@24.19.5`, `@types/react@~19.3.0`
+and `@types/react-dom@~19.3.0`, with `react` and `react-dom` at `^19.3.1`, give
+the checker and render tests real declarations and runtime. The three
+`@deepseek-ai/*` peers and `@deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.1` are
+pinned to the floor versions; the primitives package is pinned exact because
+its `latest` dist-tag still points at a stale `0.0.1-rc.1` release whose types
+do not match the runtime API.
 
 ## Testing
 
@@ -753,14 +772,15 @@ Two limits are accepted rather than worked around:
   `latest` dist-tag still points at `0.0.1-rc.1`, whose declarations match
   neither the runtime API nor this plugin: five of the primitives the browser
   half uses — `SettingsFormModel`, `settingsTextField`, `Switch`, `Tag` and
-  `Toast` — are missing from it. `0.2.2-rc.1` carries 103 `.d.ts` files and
+  `Toast` — are missing from it. `0.3.0-rc.1` carries 114 `.d.ts` files and
   covers every one of them, so the repository pins that exact version. The
   render test still uses a faithful double for the primitives while React and
   `react-dom/server` stay real — and that is a choice, not a consequence of a
-  missing package: the shipped primitives are a browser bundler input (their
-  `lib/index.js` imports `*.module.css`, `simple-icons` and
-  `zustand/vanilla`), so plain Node cannot import them without rebuilding the
-  whole client dependency graph. The double keeps the render hermetic.
+  missing package: the shipped primitives are a client plugin package (their
+  `lib/index.js` is the empty Host `apply`, while `lib/client.js` carries the
+  React primitives for the browser), so plain Node cannot import them without
+  rebuilding the whole client dependency graph. The double keeps the render
+  hermetic.
 
 ## Commit conventions
 
@@ -838,14 +858,18 @@ behaviour and will report the bugs this version fixed.
 
 - Add a runtime dependency. The harness provides the `@deepseek-ai/*` peers, and
   a second copy of one is a bug; they stay in `peerDependencies`.
-- Move a devDependency into `dependencies`, or a peer into `devDependencies`.
-  `typescript`, `@types/node`, `@types/react` and
-  `@deepseek-ai/dsh-client-ui-primitives` are installed so the type checker can
-  see real declarations, and nothing they provide is loaded at run time.
-  `@deepseek-ai/dsh-client-ui-primitives` is **not** a plugin peer either — the
-  browser half gets it from the shell's seed table — so it does not belong in
-  `peerDependencies`, and it stays pinned to the exact version `0.2.2-rc.1`
-  because its `latest` tag still points at a stale release.
+- Move a devDependency into `dependencies`, or move a peer out of
+  `peerDependencies` into `devDependencies`. The three `@deepseek-ai/*` peers
+  are also listed in `devDependencies` at their exact floor versions so the
+  local gates run against the declared minimum; they stay in `peerDependencies`
+  and ship as peers. `typescript`, `@types/node`, `@types/react`,
+  `@types/react-dom`, `react`, `react-dom` and
+  `@deepseek-ai/dsh-client-ui-primitives` are installed so the type checker and
+  render tests can see real declarations and runtime; none of them is a runtime
+  dependency. `@deepseek-ai/dsh-client-ui-primitives` is **not** a plugin peer
+  either — the browser half gets it from the client module table — so it does
+  not belong in `peerDependencies`, and it stays pinned to the exact version
+  `0.3.0-rc.1` because its `latest` tag still points at a stale release.
 - Put an upper bound on a `@deepseek-ai/*` range, or declare the DSH requirement
   in fewer than all three places.
 - Let a settings field, group, label or hint exist on one side of the plugin
