@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -301,4 +301,24 @@ test('the Kotlin hard-keyword set covers the words that break a package declarat
   for (const soft of ['value', 'get', 'set', 'field', 'where', 'by']) {
     assert.equal(KOTLIN_HARD_KEYWORDS.has(soft), false, `${soft} is a soft keyword and a legal identifier`)
   }
+})
+
+test('create emits the bundled Gradle wrapper so the project needs no global Gradle', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-wrapper-gen-'))
+  const rt = runtimeAt(root)
+  const report = await create(rt, { name: 'WrapperApp', dir: 'WrapperApp' })
+  const files = report.files.map((file) => file.split(path.sep).join('/'))
+  for (const wanted of ['gradlew', 'gradlew.bat', 'gradle/wrapper/gradle-wrapper.jar', 'gradle/wrapper/gradle-wrapper.properties', 'gradle/wrapper/LICENSE.gradle', 'gradle/wrapper/NOTICE.gradle']) {
+    assert.ok(files.some((file) => file.endsWith('WrapperApp/' + wanted)), wanted)
+  }
+  assert.match(report.note, /Gradle 8\.11\.1 wrapper/)
+  const props = await readFile(path.join(root, 'WrapperApp', 'gradle', 'wrapper', 'gradle-wrapper.properties'), 'utf8')
+  assert.match(props, /gradle-8\.11\.1-bin\.zip/)
+  assert.match(props, /distributionSha256Sum=/)
+  const jar = await readFile(path.join(root, 'WrapperApp', 'gradle', 'wrapper', 'gradle-wrapper.jar'))
+  assert.equal(jar.subarray(0, 2).toString('latin1'), 'PK', 'the wrapper jar must be a real zip archive')
+  if (process.platform !== 'win32') assert.ok(((await stat(path.join(root, 'WrapperApp', 'gradlew'))).mode & 0o111) !== 0, 'gradlew must be executable on POSIX')
+  const found = await discover(rt, path.join(root, 'WrapperApp'))
+  assert.equal(found.hasWrapper, true)
+  assert.equal(found.warnings.some((warning) => /Gradle wrapper/.test(warning)), false)
 })
