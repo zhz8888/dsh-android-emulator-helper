@@ -12,6 +12,7 @@ import {
   KEY_EVENTS,
   describe,
   inputText,
+  inputTextSegments,
   keyevent,
   parseUiAutomator,
   resolve,
@@ -99,7 +100,7 @@ const NODE_RECORD_KEYS = [
  * The fake is rendered for the host by `helpers/fake-tool.mjs`: a shell script
  * on POSIX, a Node step script behind a `.cmd` launcher on Windows.
  *
- * @param {{screen?: string, devices?: string, devicesAfterStart?: string, emulatorSteps?: object[], uiAutomator?: boolean, singletonDump?: boolean}} [options]
+ * @param {{screen?: string, devices?: string, devicesAfterStart?: string, emulatorSteps?: object[], uiAutomator?: boolean, singletonDump?: boolean, imeList?: string, defaultIme?: string}} [options]
  *   - the XML the next dump should publish, the device transcripts, the steps
  *   of a fake `emulator` to install beside `adb`, whether the device
  *   reports a `uiautomator` binary to `android_ui_status` (defaults to yes),
@@ -112,6 +113,8 @@ async function fakeAdb(options = {}) {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'aemh-ui-data-'))
   const state = (name) => path.join(stateDir, name)
   await writeFile(state('screen.xml'), options.screen ?? '', 'utf8')
+  await writeFile(state('ime-list.txt'), options.imeList ?? '', 'utf8')
+  await writeFile(state('default-ime.txt'), options.defaultIme ?? '', 'utf8')
   // `android_ui_status` probes the device-side binary, so the answer is a file:
   // a marker means "this device does not ship uiautomator".
   if (options.uiAutomator === false) await writeFile(state('no-uiautomator'), '', 'utf8')
@@ -309,6 +312,8 @@ async function fakeAdb(options = {}) {
             { exit: 0 },
           ],
         },
+        { ifRest: { pattern: 'ime list -s' }, then: [{ cat: state('ime-list.txt') }, { exit: 0 }] },
+        { ifRest: { pattern: 'settings get secure default_input_method' }, then: [{ cat: state('default-ime.txt') }, { exit: 0 }] },
         { ifRest: { pattern: 'input*' }, then: [{ append: [state('input.log'), '${REST}\n'] }, { exit: 0 }] },
         { exit: 0 },
       ],
@@ -562,10 +567,12 @@ test('input text escapes spaces only, and refuses over-long text', () => {
   // caller typed, so it passes through untouched.
   assert.equal(inputText('100%'), '100%')
   assert.equal(inputText('a b%c'), 'a%sb%c')
-  assert.equal(inputText('line\nbreak\ttab'), 'line%sbreak%stab')
-  // The residual, unavoidable limitation: a literal `%s` cannot be expressed,
-  // because the device reads it as a space.
-  assert.equal(inputText('a%sb'), 'a%sb')
+  assert.throws(() => inputText('line\nbreak\ttab'), /control character/)
+  // A literal %s is legal after segmentation because no call contains a %s
+  // sequence except the ones this plugin created for spaces.
+  assert.deepEqual(inputTextSegments('a%sb'), ['a', '%', 'sb'])
+  assert.deepEqual(inputTextSegments('a b%c'), ['a%sb', '%', 'c'])
+  assert.deepEqual(inputTextSegments('hello world'), ['hello%sworld'])
   // 1000 characters is the documented maximum, so exactly 1000 must pass.
   assert.equal(inputText('x'.repeat(1000)), 'x'.repeat(1000))
   assert.throws(() => inputText('x'.repeat(1001)), /too long/)
@@ -576,9 +583,8 @@ test('input text escapes spaces only, and refuses over-long text', () => {
 test('input text leaves ampersands and non-ASCII alone', () => {
   // `&` needs no escaping *here*: it is quoted later, by `deviceShellQuote`.
   assert.equal(inputText('a&b'), 'a&b')
-  // Chinese survives the escaper untouched. `adb shell input text` cannot type
-  // it, so the call reaches the device and fails there, after this function
-  // has already reported success.
+  // Chinese survives the pure escaper untouched; typeText routes it through
+  // ADBKeyBoard when that IME is installed and refuses it otherwise.
   assert.equal(inputText('中文'), '中文')
 })
 
@@ -606,6 +612,13 @@ test('the UI backend reports the adb and the device-side uiautomator it found', 
   assert.equal(report.uiAutomator, true)
   assert.equal(report.adbInput, true)
   assert.deepEqual(report.implementedBackends, ['uiautomator', 'adb-input'])
+})
+
+test('status reports whether an ADBKeyBoard IME is available for non-ASCII text', async () => {
+  const { rt } = await fakeAdb({ imeList: 'com.android.adbkeyboard/.AdbIME\n' })
+  const report = await status(rt)
+  assert.equal(report.adbInput, true)
+  assert.equal(report.adbKeyboard, true)
 })
 
 test('the UI backend reports no backend when no device is ready', async () => {
@@ -981,7 +994,8 @@ test('type text sends the escaped value to adb', async () => {
     (await argv()).filter((line) => line.includes('[input text')),
     [
       'ARGV [-s] [emulator-5554] [shell] [input text a%sb]',
-      'ARGV [-s] [emulator-5554] [shell] [input text 100%]',
+      'ARGV [-s] [emulator-5554] [shell] [input text 100]',
+      'ARGV [-s] [emulator-5554] [shell] [input text %]',
     ],
   )
   // `length` counts the caller's characters, not the escaped ones.
@@ -1030,14 +1044,24 @@ test('keyevent refuses an unknown key before the device is contacted', async () 
   assert.deepEqual(await argv(), [], 'the device must not be contacted for a key that is refused')
 })
 
-test('type text forwards non-ASCII text unchanged', async () => {
+test('type text refuses non-ASCII text when ADBKeyBoard is not installed', async () => {
   const { rt, argv } = await fakeAdb({ screen: SCREEN })
+  await assert.rejects(() => typeText(rt, { text: '中文', serial: 'emulator-5554' }), /non-ASCII/)
+  const sent = await argv()
+  assert.equal(sent.filter((line) => line.includes('[input text')).length, 0)
+  assert.ok(sent.some((line) => line.includes('[ime list -s]')), 'the provider must probe for ADBKeyBoard')
+})
+
+test('type text uses ADBKeyBoard base64 broadcast for non-ASCII text and restores the IME', async () => {
+  const { rt, argv } = await fakeAdb({ screen: SCREEN, imeList: 'com.android.adbkeyboard/.AdbIME\n', defaultIme: 'com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME\n' })
   const report = await typeText(rt, { text: '中文', serial: 'emulator-5554' })
-  assert.equal((await argv()).find((line) => line.includes('[input text')), "ARGV [-s] [emulator-5554] [shell] [input text '中文']")
-  // The provider reports success for text `adb shell input text` cannot type;
-  // the failure surfaces on the device, not here.
+  const sent = await argv()
   assert.equal(report.typed, true)
   assert.equal(report.length, 2)
+  assert.equal(report.method, 'adbkeyboard')
+  assert.ok(sent.some((line) => line.includes('am broadcast -a ADB_INPUT_B64 --es msg 5Lit5paH')))
+  assert.ok(sent.some((line) => line.includes('[ime set com.android.adbkeyboard/.AdbIME]')))
+  assert.ok(sent.some((line) => line.includes('[ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME]')))
 })
 
 test('keyevent sends the mapped keycode and refuses anything else', async () => {

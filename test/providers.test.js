@@ -98,6 +98,7 @@ test('typed text escapes spaces exactly as adb input expects, and leaves percent
   assert.equal(inputText('100%'), '100%')
   assert.equal(inputText('a b%c'), 'a%sb%c')
   assert.throws(() => inputText('x'.repeat(1001)), /too long/)
+  assert.throws(() => inputText('line\nbreak\ttab'), /control character/)
 })
 
 test('APK selection prefers the requested variant directory', () => {
