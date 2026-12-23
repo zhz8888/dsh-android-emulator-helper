@@ -53,7 +53,7 @@ On a machine with an Android SDK, a JDK and DSH installed:
 | Android SDK | `sdkPath` on the plugin's configuration page, else `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the Windows registry, the project's `local.properties`, then the common install paths on every drive. |
 | Platform tools, emulator and a system image | `adb` and `emulator` come from the SDK; an AVD needs a system image for the API level you target. When `adb` is missing from `PATH`, the SDK's own `platform-tools` copy is used instead: a last-resort search looks for it inside the SDK the diagnostic found, and on Windows also under the drive roots, because a machine with the SDK installed must not be reported as having no `adb`. |
 | JDK | `jdkMajor` (`17` by default) selects the JDK a build runs on; the nearest installed JDK is used when that major is missing, and the generated project's JVM target follows the JDK in use and is clamped to [17, 21]. |
-| Gradle | `android_build_app` uses the project's `./gradlew` when it has one and `gradle` from `PATH` otherwise; a generated wrapper is pinned to the installed Gradle's version but never below **8.9**, the floor the bundled Android Gradle Plugin 8.7.3 accepts. The project `android_create_app` writes ships no wrapper either. |
+| Gradle | `android_create_app` writes the bundled Gradle 8.11.1 wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/`); the first build downloads that distribution if it is not cached, so no global Gradle is needed. `android_build_app` uses the project's `./gradlew` when it has one and `gradle` from `PATH` otherwise; a wrapper generated for a hand-written project is pinned to the installed Gradle's version but never below **8.9**, the floor the bundled Android Gradle Plugin 8.7.3 accepts. |
 | A device or an AVD | An attached device, or an AVD to boot; `autoStartEmulator` decides whether the tools may boot one themselves. |
 | Node.js ≥ 22 | The DSH host runtime. |
 
@@ -205,6 +205,14 @@ in the repository, which is how a plugin market finds them.
 | `android_ui_describe` / `android_ui_resolve` | The UI Automator element tree / resolve a text, description, resource id or class to coordinates. |
 | `android_ui_tap` / `android_ui_swipe` / `android_ui_type_text` / `android_ui_keyevent` | adb-backed tap, swipe, typing and key events. |
 
+Behaviour added while keeping every tool name and argument unchanged:
+
+- `android_start_emulator` reads the AVD's `config.ini` `abi.type` and refuses a system image that cannot run on the host before spawning; `android_list_avds` reports `abi` where readable and `android_preflight` marks an incompatible AVD. `defaultAvd` resolves exactly or by a unique substring; with several AVDs and no match the start refuses instead of picking the first. Passing both `serial` and `avd` requires the serial to be the running emulator for that AVD; an implicit pick refuses several ready emulators or several ready physical devices rather than choosing one.
+- `android_create_app` also writes the bundled Gradle 8.11.1 wrapper (including Gradle's `LICENSE.gradle` and `NOTICE.gradle`), so `android_build_app` uses `./gradlew` with no global Gradle install.
+- `android_launch_app` and the launch step of `android_build_and_run` resolve the launcher Activity (`cmd package resolve-activity --brief`), run `am start -W`, confirm a `Status: timeout` through `dumpsys activity activities`, and check the app process with `ps -A` (falling back to `pidof`). Results add `launchVerification`, `processAlive`, optional `warning` and `component`; an `am start` error or a dead process fails the call. A device where resolution is unavailable falls back to `monkey` and is confirmed through dumpsys and the process check.
+- `android_ui_describe` returns compacted, visually ordered elements: nodes without text, description, action or editability, nodes smaller than 9 px², and nodes without bounds are dropped; duplicate text/description/bounds nodes keep the deepest one. Records add `scrollable`, `checkable`, `checked`, `focusable`, `longClickable`, `editable` and `depth`, and the result may add `focus` (package and activity from dumpsys) and a `hint` when fewer than 8 semantic nodes matched. `android_ui_resolve` searches this compacted tree.
+- `android_ui_type_text` refuses control characters and splits text around every `%` into separate `input text` calls, so a literal `%s` is typed as written. Non-ASCII text is sent through ADBKeyBoard's base64 broadcast only when that IME is already installed and enabled, restoring the previous IME afterwards; otherwise the call refuses with instructions and never installs an input method. `android_ui_status` reports `adbKeyboard`.
+
 `android_screenshot` deserves its own note: it always writes the PNG to disk
 (under `<data dir>/screenshots/` by default) and additionally submits it to the
 host's attachment service for a canonical image block. When the current model
@@ -213,7 +221,7 @@ degrades to text plus the file path instead of failing the call.
 
 ## Skill and slash command
 
-- **`android-dev` skill** — shipped in `skills/android-dev/` and registered by the host half through `ctx.skills.register()` as an embedded skill with the skill directory as its `resourceBase`, so `INSTALL_ENVIRONMENT.md` keeps resolving. Rewritten for DSH: no `mcp__…` prefix, and environment configuration points at the plugin's configuration page rather than at environment variables.
+- **`android-dev` skill** — shipped in `skills/android-dev/` and registered by the host half through `ctx.skills.register()` as an embedded skill with the skill directory as its `resourceBase`, so `INSTALL_ENVIRONMENT.md`, `TROUBLESHOOTING.md` and `RELEASE.md` keep resolving. Rewritten for DSH: no `mcp__…` prefix, environment configuration points at the plugin's configuration page rather than at environment variables, and it covers evidence discipline, signing hygiene and native-not-web constraints.
 - **`/android-dev [goal]` command** — registered through `ctx.commands.register()`. DSH user commands deliberately never create a model message, so this command does the one thing that is useful without the model: it runs the environment diagnostic and prints the verdict, the failing checks and their fixes.
 
 ## Differences from the original
@@ -233,10 +241,6 @@ The direct spawn is a deliberate trade-off: `gradlew`, `adb` and `emulator` beha
 
 ## Known limitations
 
-- **A machine with no global Gradle cannot build a generated project.** `android_create_app`
-  writes no `gradlew`, and `android_build_app` can only generate one by running the
-  `gradle` it finds on `PATH`; without one it fails with an explicit message. Install
-  Gradle once, or run `gradle wrapper` in the project root yourself.
 - **A generated project needs `compileSdk` 35 or newer.** The template pins
   `androidx.core:core-ktx` 1.15.0, whose `minCompileSdk` is 35; `android_create_app`
   refuses an older level instead of writing a project Gradle cannot configure.

@@ -23,10 +23,13 @@ What the tools need, and what only some workflows need:
   is a preference: the nearest installed major is used when that one is
   missing, and the generated project's JVM target follows the JDK in use,
   clamped to 17–21.
-- **Gradle 8.9 or newer** — building a *generated* project. A project that
-  ships its own `./gradlew` needs no global Gradle, and the generated wrapper
-  is pinned to the installed Gradle, never below 8.9 (the floor the bundled
-  Android Gradle Plugin 8.7.3 accepts).
+- **Gradle** — a generated project already ships the bundled Gradle 8.11.1
+  wrapper (`gradlew` / `gradlew.bat`), so it needs no global Gradle; the first
+  build downloads that distribution if it is not already cached. A project that
+  ships its own wrapper needs no global Gradle either. Only a hand-written
+  project without a wrapper needs global Gradle 8.9 or newer, so
+  `android_build_app` can generate one; that wrapper is never below 8.9, the
+  floor the bundled Android Gradle Plugin 8.7.3 accepts.
 - **`emulator` and one AVD** — emulator workflows only. A ready USB device
   satisfies every device tool; `avdmanager` is only needed to create an AVD.
 - **Node.js ≥ 22** — the DSH host runtime, which the harness provides. The
@@ -122,7 +125,7 @@ winget install --id Gradle.Gradle --exact --source winget --accept-source-agreem
 gradle -v
 ```
 
-If a project already has `gradlew` or `gradlew.bat`, global Gradle is not required for that project. Generated projects initially need global Gradle so `android_build_app` can create the wrapper. The generated wrapper is pinned to the installed Gradle's version, never below 8.9 — the floor the bundled Android Gradle Plugin 8.7.3 accepts.
+Generated projects already include the Gradle 8.11.1 wrapper and need no global Gradle. A project with its own `gradlew` / `gradlew.bat` also needs no global Gradle. Install global Gradle only for a hand-written project without a wrapper, or to let `android_build_app` generate one (pinned to the installed version, never below 8.9).
 
 ## macOS
 
@@ -174,7 +177,7 @@ printf '\nexport JAVA_HOME=/opt/homebrew/opt/openjdk@%s/libexec/openjdk.jdk/Cont
 
 ### Install Gradle
 
-Generated projects prefer `./gradlew`. If it is missing, `android_build_app` can generate a wrapper when `gradle` is available.
+Generated projects include the Gradle 8.11.1 wrapper (`./gradlew` / `gradlew.bat`). Global Gradle is needed only for an older project whose wrapper is missing; `android_build_app` can generate one when `gradle` is available.
 
 ```bash
 brew list gradle >/dev/null 2>&1 || brew install gradle
@@ -436,7 +439,7 @@ winget install --id Google.AndroidStudio --exact --source winget --accept-source
 
 ## Project Configuration
 
-Generated projects include `gradle.properties` and create `local.properties` when the plugin can detect the SDK root. If you need to repair an existing Android Gradle root manually:
+Generated projects include `gradle.properties`, create `local.properties` when the plugin can detect the SDK root, and write the bundled Gradle 8.11.1 wrapper under `gradlew`, `gradlew.bat` and `gradle/wrapper/`. If you need to repair an existing Android Gradle root manually:
 
 Create `gradle.properties` when AndroidX or Compose dependencies are present:
 
@@ -459,7 +462,7 @@ $SdkDir = $env:ANDROID_HOME -replace '\\', '/'
 "sdk.dir=$SdkDir" | Set-Content local.properties
 ```
 
-If the Gradle wrapper is missing and Gradle is installed:
+If an existing project has no Gradle wrapper and global Gradle is installed (generated projects already include the wrapper):
 
 macOS:
 

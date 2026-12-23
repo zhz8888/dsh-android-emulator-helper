@@ -53,7 +53,7 @@
 | Android SDK | 插件配置页的 `sdkPath`，留空则依次探测 `ANDROID_HOME`、`ANDROID_SDK_ROOT`、注册表、工程的 `local.properties`，以及各磁盘上的常见安装路径。 |
 | platform-tools、emulator 与系统镜像 | `adb` 与 `emulator` 来自 SDK；创建 AVD 需要与目标 API 级别匹配的系统镜像。`PATH` 里找不到 `adb` 时改用 SDK 自带的 `platform-tools` 副本：先在诊断出的 SDK 内保底查找，Windows 上还会扫描各磁盘根目录——装有 SDK 的机器不应被报告为没有 `adb`。 |
 | JDK | `jdkMajor`（默认 `17`）决定构建用哪个 JDK；本机没有该主版本时使用最接近的一个，生成工程的 JVM target 跟随实际使用的 JDK 并钳制在 [17, 21]。 |
-| Gradle | `android_build_app` 优先用工程自带的 `./gradlew`，没有就用 `PATH` 里的 `gradle`；生成的 wrapper 固定为本机已安装的 Gradle 版本，但不低于 **8.9**（模板内置的 Android Gradle Plugin 8.7.3 接受的最低版本）。而 `android_create_app` 生成的工程不带 wrapper。 |
+| Gradle | `android_create_app` 会写入内置的 Gradle 8.11.1 wrapper（`gradlew`、`gradlew.bat`、`gradle/wrapper/`）；首次构建若缓存中没有该发行版会先下载，因此无需全局 Gradle。`android_build_app` 优先用工程自带的 `./gradlew`，没有就用 `PATH` 里的 `gradle`；为手写工程生成的 wrapper 固定为本机已安装的 Gradle 版本，但不低于 **8.9**（模板内置的 Android Gradle Plugin 8.7.3 接受的最低版本）。 |
 | 一台设备或一个 AVD | 已连接设备，或一个可启动的 AVD；`autoStartEmulator` 决定工具能否自行启动模拟器。 |
 | Node.js ≥ 22 | DSH 宿主运行时。 |
 
@@ -177,11 +177,19 @@ host 半侧用两个精确 Fetch 路由支撑页面上的按钮：
 | `android_ui_describe` / `android_ui_resolve` | 返回 UI Automator 元素树 / 按文本、描述、资源 id 或类名解析到坐标。 |
 | `android_ui_tap` / `android_ui_swipe` / `android_ui_type_text` / `android_ui_keyevent` | 基于 adb 的点击、滑动、文本输入与按键事件。 |
 
+在工具名与参数全部保持不变的前提下，新增了以下行为：
+
+- `android_start_emulator` 读取 AVD `config.ini` 的 `abi.type`，在启动前拒绝无法在本机宿主架构上运行的系统镜像；`android_list_avds` 在可读时报告 `abi`，`android_preflight` 会标记不兼容的 AVD。`defaultAvd` 必须精确匹配或只命中唯一子串；存在多个 AVD 且默认名没有匹配时启动会拒绝，而不是取第一个。同时传入 `serial` 与 `avd` 时要求该 serial 正是运行此 AVD 的模拟器；隐式选择遇到多个就绪模拟器或多个就绪物理设备时也会拒绝，而不是任取其一。
+- `android_create_app` 还会写入内置的 Gradle 8.11.1 wrapper（含 Gradle 的 `LICENSE.gradle` 与 `NOTICE.gradle`），因此 `android_build_app` 用 `./gradlew` 构建，不需要全局 Gradle。
+- `android_launch_app` 以及 `android_build_and_run` 的启动步骤会用 `cmd package resolve-activity --brief` 解析启动 Activity，运行 `am start -W`，对 `Status: timeout` 通过 `dumpsys activity activities` 确认前台 Activity，并用 `ps -A`（失败时回退 `pidof`）确认应用进程存在。结果增加 `launchVerification`、`processAlive`、可选的 `warning` 与 `component`；`am start` 报错或进程已死时调用失败。设备不支持解析 Activity 时回退到 `monkey`，并用 dumpsys 与进程检查确认。
+- `android_ui_describe` 返回压缩后、按视觉顺序排列的元素：丢弃无文本/描述/动作/可编辑性的节点、小于 9 px² 的节点以及无 bounds 的节点；文本/描述/bounds 相同的重复节点保留最深的一个。记录增加 `scrollable`、`checkable`、`checked`、`focusable`、`longClickable`、`editable` 与 `depth`；结果还可能带 `focus`（来自 dumpsys 的包名与 Activity）以及语义节点少于 8 个时的 `hint`。`android_ui_resolve` 在这棵压缩后的树上匹配。
+- `android_ui_type_text` 会拒绝控制字符，并把文本围绕每个 `%` 拆成多次 `input text` 调用，因此字面量 `%s` 也能按原样输入。非 ASCII 文本仅当设备已安装并启用 ADBKeyBoard 时通过其 base64 广播输入，结束后恢复原输入法；否则调用会给出安装说明并拒绝，绝不自动安装输入法。`android_ui_status` 会报告 `adbKeyboard`。
+
 `android_screenshot` 的行为值得单独说明：PNG 总会写到磁盘（默认在数据目录的 `screenshots/` 下），同时尝试把图像提交给宿主的附件服务以获得规范的图像块。当前模型未声明图像输入、或部署没有附件服务时，结果会退化为纯文本并附上文件路径，而不会让整次调用失败。
 
 ## Skill 与斜杠命令
 
-- **`android-dev` skill** —— 随包提供（`skills/android-dev/`），host 半侧通过 `ctx.skills.register()` 注册为嵌入式 skill，并把 skill 目录作为 `resourceBase`，因此 `INSTALL_ENVIRONMENT.md` 的相对引用照旧可用。内容已按 DSH 改写：不再有 `mcp__…` 前缀，环境配置指向插件配置页而不是环境变量。
+- **`android-dev` skill** —— 随包提供（`skills/android-dev/`），host 半侧通过 `ctx.skills.register()` 注册为嵌入式 skill，并把 skill 目录作为 `resourceBase`，因此 `INSTALL_ENVIRONMENT.md`、`TROUBLESHOOTING.md` 与 `RELEASE.md` 的相对引用照旧可用。内容已按 DSH 改写：不再有 `mcp__…` 前缀，环境配置指向插件配置页而不是环境变量，并补充了证据纪律、签名发布安全与“原生需求不改做网页”的约束。
 - **`/android-dev [目标]` 命令** —— 通过 `ctx.commands.register()` 注册。DSH 的用户命令刻意不产生模型消息，因此该命令做一件不依赖模型的事：跑一遍环境诊断，输出结论、失败项与修复建议。
 
 ## 与原插件的差异
@@ -201,9 +209,6 @@ host 半侧用两个精确 Fetch 路由支撑页面上的按钮：
 
 ## 已知限制
 
-- **本机没有全局 Gradle 时，生成的工程无法构建。** `android_create_app` 不写 `gradlew`，
-  而 `android_build_app` 只能借助 `PATH` 里的 `gradle` 生成 wrapper；没有就会明确报错。
-  请先装一次 Gradle，或自己在工程根目录跑 `gradle wrapper`。
 - **生成的工程要求 `compileSdk` 不低于 35。** 模板锁定 `androidx.core:core-ktx` 1.15.0，
   其 `minCompileSdk` 为 35；`android_create_app` 会拒绝更低的级别，而不是写出一个 Gradle
   无法配置的工程。

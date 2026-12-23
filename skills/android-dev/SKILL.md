@@ -37,9 +37,12 @@ actually need is:
   runs on. It is a preference, not a requirement: the nearest installed major
   is used when that one is missing, and the generated project's JVM target
   follows the JDK in use, clamped to 17–21.
-- **Gradle** — the project's own `./gradlew` when it has one, `gradle` from
-  `PATH` otherwise. A generated project ships no wrapper, so a machine with no
-  global Gradle cannot build it until `android_build_app` generates one.
+- **Gradle** — a generated project ships the bundled Gradle 8.11.1 wrapper
+  (`gradlew` / `gradlew.bat`), so it needs no global Gradle installation; the
+  first build may download that distribution if it is not cached. An existing
+  project uses its own wrapper when present, else `gradle` from `PATH`;
+  `android_build_app` can generate a wrapper with that `gradle` (never below
+  8.9, the floor the bundled Android Gradle Plugin 8.7.3 accepts).
 - **A device or an AVD** — an attached USB device, or an AVD to boot.
   `emulator` and `avdmanager` are only needed for emulator work.
 - **Node.js ≥ 22** — the DSH host runtime, which the harness provides.
@@ -47,9 +50,13 @@ actually need is:
 ## Default Workflow
 
 1. Call `android_preflight` first.
-   - If the required environment is not ready, follow `INSTALL_ENVIRONMENT.md`
-     (resolve it against this skill's base directory) before continuing. Missing
-     emulator-only checks do not block a selected ready USB device target.
+   - Missing build or device tools do not block generating or editing source:
+     `android_create_app` and direct file edits work without an SDK. Do the
+     source work first when that is what the user asked for, defer only the
+     stages that need the missing tools, and state plainly what was not built or
+     verified. If setup is requested, follow `INSTALL_ENVIRONMENT.md` (resolve
+     it against this skill's base directory) before running those stages.
+     Missing emulator-only checks do not block a selected ready USB device target.
    - The checks run in a fixed order — host OS, SDK root, the effective
      settings, `adb`, `emulator`, `sdkmanager`, `avdmanager`, Java, Gradle,
      emulator acceleration (Windows only), the AVDs, then the connected
@@ -69,6 +76,8 @@ actually need is:
      pass `overwrite: true` after explicit user confirmation.
    - Read `warnings` in the discovery result before building and repair missing
      `gradle.properties`, `local.properties`, or Gradle wrapper issues.
+     Generated projects already contain the Gradle wrapper and a
+     `local.properties` when the SDK root is known.
 3. Build and launch with `android_build_and_run`.
    - Pass `module`, `variant`, or `applicationId` when discovery is ambiguous.
    - Use a selected `serial` when the user wants a specific USB device or
@@ -76,19 +85,41 @@ actually need is:
      needed, then pass its returned `serial` to follow-up tools.
    - Read the returned `output` first for compile errors; open the returned
      `logPath` only when more detail is needed.
-4. Verify the app visually with `android_screenshot`.
+   - Launch is verified, not assumed: `android_launch_app` and
+     `android_build_and_run` resolve the launcher Activity when none is given,
+     run `am start -W`, confirm a timeout through `dumpsys activity activities`,
+     and check the app process. The result carries `launchVerification` (`ok`,
+     `foreground-confirmed`, or `unverified`), `processAlive`, and a `warning`
+     when confirmation was partial. A thrown launch error or a dead process is a
+     failed launch.
+4. Verify the app visually with `android_screenshot`. A PNG on disk is not proof
+   of success: inspect the fresh image, confirm the app's Activity is in front,
+   and do not treat the launcher or a permission dialog as a launched app. After
+   taps, typing or navigation, re-capture before claiming the state changed.
 5. For runtime checks, use `android_open_url`, `android_launch_app`,
    `android_terminate_app`, and `android_logs`.
 6. For UI automation, call `android_ui_status` first.
    - Prefer `android_ui_describe` or `android_ui_resolve` before tapping
-     coordinates.
+     coordinates. `android_ui_describe` returns compacted semantic/actionable
+     nodes (layout noise, tiny and off-screen nodes and duplicate bounds are
+     removed; records are ordered top-to-bottom, left-to-right and carry action
+     flags such as `clickable`, `scrollable`, `checkable`, `editable`,
+     `focusable`, `longClickable` plus nesting `depth`). It may report the
+     current `focus` component and, for a sparse tree, a `hint` pointing to a
+     screenshot.
+   - After the keyboard opens, a dialog appears or the screen navigates, old
+     coordinates are stale: call `android_ui_describe`/`android_ui_resolve`
+     again before tapping.
    - `android_ui_describe` and `android_ui_resolve` need the device-side
      `uiautomator` binary; `android_ui_tap`, `android_ui_swipe`,
      `android_ui_type_text`, and `android_ui_keyevent` go through `adb input`
      and keep working without it. `android_ui_status` reports the two
-     separately, as `uiAutomator` and `adbInput`.
+     separately, as `uiAutomator`, `adbInput`, and whether an ADBKeyBoard IME
+     is installed as `adbKeyboard`.
    - If UI automation is unavailable, continue with build/run/screenshot checks
      and say UI automation is unavailable.
+7. For build/launch/typing failures, read `TROUBLESHOOTING.md` next to this
+   file. For an explicit release request, follow `RELEASE.md` in this directory.
 
 ## Tool Notes
 
@@ -112,9 +143,27 @@ actually need is:
   `key`. Everything else is optional.
 - Keep emulator interactions inside these tools instead of raw `adb`/`emulator`
   commands unless a tool does not cover the operation.
+- Do not silently turn a native Android request into a PWA, TWA or web wrapper
+  unless the user explicitly asked for that platform; keep the requested native
+  Kotlin/Compose or XML project.
+- Never automatically uninstall an existing app to resolve an install or signing
+  conflict: that loses the user's data. Ask first.
 - `android_create_app` generates a minimal Kotlin + Jetpack Compose app suitable
   for model-driven iteration. Its `compileSdk` cannot be below 35, because the
-  AndroidX release the template pins requires it.
+  AndroidX release the template pins requires it. It also writes the bundled
+  Gradle 8.11.1 wrapper: `gradlew`, `gradlew.bat`,
+  `gradle/wrapper/gradle-wrapper.jar`, its properties and Gradle's
+  `LICENSE.gradle`/`NOTICE.gradle`.
+- `android_start_emulator` reads the AVD's `abi.type` and refuses an image
+  that cannot run on this host (x86 on arm64 or arm on x86_64) before spawning.
+  `android_list_avds` includes `abi` where readable; `android_preflight`
+  reports an incompatible AVD. If several AVDs exist and `defaultAvd` matches
+  none of them (or matches several by substring), the start refuses to guess:
+  name the AVD explicitly or set `defaultAvd` exactly.
+- Passing both `serial` and `avd` requires the serial to be the running emulator
+  for that AVD; a mismatch or a physical serial with an AVD name is refused.
+  With no serial/defaultSerial, exactly one ready emulator is preferred; several
+  ready emulators or several ready physical devices are refused as ambiguous.
 - `android_create_avd` answers `no` to `avdmanager`'s confirmation prompt, so
   it never triggers a multi-gigabyte image download on its own — install the
   system image first.
@@ -129,8 +178,13 @@ actually need is:
 - `android_screenshot` writes a PNG under `<data directory>/screenshots/` by
   default and returns it as an image when the current model accepts image
   input; otherwise the result names the file on disk.
-- `android_ui_type_text` accepts at most 1000 characters, and
-  `android_ui_swipe` needs a positive `durationMs` (300 ms by default).
+- `android_ui_type_text` accepts at most 1000 characters. It refuses control
+  characters (newline, tab and the like) and types the rest as ASCII. Each `%`
+  is sent in its own `input text` call, so a literal `%s` is typed as written.
+  Non-ASCII text is sent through ADBKeyBoard's base64 broadcast only when that
+  IME is already installed and enabled; the plugin never installs it, and tells
+  you to install it when absent. The IME is restored afterwards.
+- `android_ui_swipe` needs a positive `durationMs` (300 ms by default).
 - `android_install_app` and `android_screenshot` resolve their paths against
   the session workspace: a relative path works, and an absolute one is accepted
   only while it still resolves inside that workspace.
@@ -153,6 +207,7 @@ before building:
 - `local.properties` with `sdk.dir=<Android SDK path>` when the SDK is not
   otherwise discoverable
 - a Gradle wrapper (`gradlew` / `gradlew.bat`) or `gradle` available on `PATH`
+  (generated projects already include the wrapper)
 
 ## Build Troubleshooting
 
@@ -165,11 +220,21 @@ before building:
   passing that device `serial` to target tools.
 - If Gradle cannot find the Android SDK, create `local.properties` in the
   Android Gradle root with `sdk.dir=<Android SDK path>`.
-- If `./gradlew` or `gradlew.bat` is missing, install Gradle and run
-  `gradle wrapper --gradle-version 8.9`, or let `android_build_app` attempt
-  wrapper generation when `gradle` is available. The generated wrapper is
-  pinned to the installed Gradle's version, never below 8.9 — the floor the
-  bundled Android Gradle Plugin 8.7.3 accepts.
+- Generated projects ship the bundled Gradle 8.11.1 wrapper, so no global Gradle
+  is needed. For an older hand-written project without `./gradlew` or
+  `gradlew.bat`, install Gradle and run `gradle wrapper --gradle-version 8.9`,
+  or let `android_build_app` attempt wrapper generation when `gradle` is
+  available. The generated wrapper is pinned to the installed Gradle's version,
+  never below 8.9 — the floor the bundled Android Gradle Plugin 8.7.3 accepts.
+- If resources fail on `app:*` attributes, declare
+  `xmlns:app="http://schemas.android.com/apk/res-auto"` on the layout root.
+- If a theme/colour-scheme switch does not apply on a configuration change, check
+  whether the Activity declares `android:configChanges="uiMode"` without
+  handling it; remove `uiMode` or handle the change.
+- For cached/offline builds put `--offline` (one flag per line) in
+  `gradleExtraArgs`; do not configure mirrors unless the user asks.
+- For signature conflicts, physical-device USB debugging paths, keyboard-stale
+  coordinates, non-ASCII input and evidence rules, see `TROUBLESHOOTING.md`.
 - If `android_create_app` refuses a `compileSdk`, it refused one below 35: the
   AndroidX release the template pins needs 35 or newer. Raise the `apiLevel`
   setting or pass `compileSdk: 35` or higher.

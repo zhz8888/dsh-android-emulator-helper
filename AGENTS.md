@@ -18,7 +18,7 @@ on purpose — the browser bundle is written, not generated.
 
 ```bash
 pnpm install                 # the peers, react/react-dom and the type toolchain
-pnpm test                    # 389 tests (379 pass, 0 fail, 10 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
+pnpm test                    # 411 tests (402 pass, 0 fail, 9 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
 pnpm run check               # test + check-bundle + verify-mount + the type gate
 pnpm run typecheck           # tsc --noEmit over the host half and the browser half
 pnpm run verify:mount        # real Cordis Context + real ToolRuntime, all 23 tools dispatched
@@ -75,9 +75,10 @@ dsh-android-emulator-helper/
 │   ├── runtime.js          # one runtime per call: session cwd + live settings → data directory
 │   ├── tools/index.js      # the 23 defineTool definitions, argument/result schemas, image admission
 │   ├── providers/          # ported from the original plugin file by file, now taking an explicit runtime
+│   ├── templates/gradle-wrapper/ # bundled Gradle 8.11.1 wrapper: gradlew, gradlew.bat, jar, properties, Apache-2.0 LICENSE/NOTICE
 │   ├── assets/             # the Settings rail icon, published as `./assets/*` for the Host's asset route
 │   └── util/               # process execution, paths, content blocks, Windows registry/drive discovery, Java properties
-├── skills/android-dev/     # SKILL.md + INSTALL_ENVIRONMENT.md
+├── skills/android-dev/     # SKILL.md + INSTALL_ENVIRONMENT.md + TROUBLESHOOTING.md + RELEASE.md
 ├── scripts/                # check-bundle.mjs (consistency gate), smoke.mjs (real-machine), verify-mount.mjs, link-dsh-deps.mjs
 ├── types/                  # client-globals.d.ts: window.__ModuleLoader__ and the shell's run-time require
 ├── assets/                 # the four settings-page screenshots `screenshots.json` names
@@ -413,6 +414,48 @@ declares them as the schema's `enum`, so the registry refuses an unknown name
 before the provider is reached; the provider refuses it again, because the
 enum is what the type checker compares the model's key against.
 
+## Behaviour beyond the ported surface
+
+The tool names and argument names remain frozen, while a few provider results
+and refusals were deliberately strengthened:
+
+- `startEmulator` reads `abi.type` from the AVD payload's `config.ini` and
+  refuses x86/x86_64 images on arm64 hosts or arm images on x86/x86_64 hosts
+  before spawning; `listAvds` carries an optional `abi` and `preflight` marks an
+  incompatible AVD. `pickAvd` falls back only when exactly one AVD exists; an
+  ambiguous default, a configured default that matches none, an explicit
+  `serial` paired with a different `avd`, or an implicit pick among several
+  ready emulators/devices is refused. Starts of one AVD are serialized in-process
+  by `startLocks`; no cross-process lease is claimed.
+- `parseUiAutomator` records nesting `depth`, action flags (`scrollable`,
+  `checkable`, `checked`, `focusable`, `longClickable`, `editable`) and
+  keeps the raw records. `describe` runs `compactUiElements`: nodes without
+  text, description, action or editability, nodes under 9 px² and nodes without
+  bounds are dropped; duplicate (text, description, bounds) keys keep the deepest
+  node; the result is ordered by top, then left and re-indexed. It adds a
+  best-effort `focus` (`dumpsys window` mCurrentFocus/mFocusedApp) and a `hint`
+  when fewer than 8 compacted nodes matched. `resolve` searches the compacted
+  tree; its index values are therefore positions in that tree, not raw XML order.
+- `typeText` refuses control characters before touching any device, splits raw
+  text around every `%` into separate `input text` calls (so a literal `%s` is
+  typed as written), and routes non-ASCII text through the installed-and-enabled
+  ADBKeyBoard IME's `ADB_INPUT_B64` broadcast, restoring the previous IME. It
+  never installs an IME; without one it refuses with instructions. `status`
+  reports `adbKeyboard`.
+- `launch` resolves the launcher Activity with `cmd package
+  resolve-activity --brief` when no explicit activity is given, runs `am start
+  -W`, treats `Error`/`Exception` lines as failure, confirms a `Status:
+  timeout` through `dumpsys activity activities`, and checks the app process with
+  `ps -A` (fallback `pidof`). Where Activity resolution is unavailable it
+  falls back to `monkey` and confirms through dumpsys when possible. The report
+  gains `launchVerification`, optional `warning`, optional `processAlive` and
+  `component`; an error or a dead process throws. It is still the same tool name
+  and arguments.
+- `lib/util/run.js` uses `taskkill /T /F /PID` on a Windows timeout so a
+  `.cmd`/`.bat` launcher's grandchildren (Gradle, a wedged fake, etc.) do not
+  survive; POSIX still uses the SIGTERM-then-SIGKILL escalation. This is why the
+  former Windows-only wedged-dump skip is gone.
+
 ## The device-side dump is a singleton, so one device dumps at a time
 
 `uiautomator dump` is a **singleton on the device**: while one dump runs, a
@@ -624,7 +667,7 @@ points at a stale release whose types do not match the runtime API.
 `pnpm run check` is the definition of done: the unit and render suites, then the
 consistency gate, then the mount, then the type gate. `pnpm test` alone is not
 enough — it cannot see the host↔client drift the gate exists for, and it cannot
-see a type error at all. The suite is 389 tests: 379 pass, 0 fail, and 10 are
+see a type error at all. The suite is 411 tests: 402 pass, 0 fail, and 9 are
 skipped on a Windows host (enumerated below).
 
 | Layer | Command | What it proves |
@@ -682,20 +725,19 @@ Three consequences worth knowing:
   would list that machine's AVDs in every suite that starts an emulator. Point
   it at the throwaway tree, as the fake-tool runtimes do.
 
-Ten of them are skipped on a Windows host, and each skip carries its reason
+Nine of them are skipped on a Windows host, and each skip carries its reason
 next to it. Seven are the ones whose contract **is** POSIX: the SIGTERM
 trap-and-escalate cases (the capture that ignores SIGTERM, the child that
 ignores it, and `runBytes()`), a child killed by a signal (Windows has no signal
 deaths), a grandchild holding a pipe open, a non-batch tool spawned directly,
 and a directory symlink fixture (which needs `SeCreateSymbolicLinkPrivilege`).
-Three more are environmental: the seed-table check, which skips when no
+Two more are environmental: the seed-table check, which skips when no
 installed DSH web frontend can be located on the platform (`DSH_WEB_FRONTEND`
-points it at one the default search cannot see); the wedged-dump case, whose
-hanging fake is a grandchild of the `.cmd` launcher, `run()` terminates only the
-launcher, and the survivor holds the runner's stdout pipe open; and the
-UI-backend case, which expects no `adb` to be reachable and skips itself on a
-machine that has a real SDK, because the host resolves one inside an installed
-SDK.
+points it at one the default search cannot see); and the UI-backend case, which
+expects no `adb` to be reachable and skips itself on a machine that has a real
+SDK, because the host resolves one inside an installed SDK. `run()` now uses
+`taskkill /T /F /PID` on a Windows timeout, so the wedged-dump case runs on
+Windows too and its grandchild no longer holds the runner's pipe open.
 
 Two limits are accepted rather than worked around:
 
@@ -779,7 +821,7 @@ means at least a minor bump**. A branch with two features is `x.(y+1).0`, not
    ```
 
    `npm pack` and `pnpm pack` both work here and print the same file list —
-   33 entries, and neither `assets/` nor `screenshots.json` among them.
+   41 entries, and neither `assets/` nor `screenshots.json` among them.
 6. Write the GitHub Release for the tag: **Chinese first, then English**, the
    halves separated by `---` and each opening with its own `##` headline. Both
    halves carry the same sections — a one-line summary, what the version
@@ -827,12 +869,13 @@ behaviour and will report the bugs this version fixed.
 - Let a generated project depend on hand edits to build. `android_create_app`
   must emit a project that compiles as-is; `lib/providers/project-template.js`
   pins the JVM target and the configured `buildToolsVersion` for exactly that
-  reason. "As-is" means **no hand edits**, not "no toolchain": the template
-  still ships no `gradlew`, so a machine with no global Gradle cannot build the
-  project until `android_build_app` generates the wrapper — which it does by
-  running the installed `gradle wrapper`, and that needs one. `README.md` states
-  this honestly under "Known limitations"; do not describe the generated
-  project as self-contained.
+  reason. `lib/providers/project.js` also copies the bundled Gradle 8.11.1
+  wrapper from `lib/templates/gradle-wrapper/` (scripts, jar, properties and
+  Gradle's Apache-2.0 LICENSE/NOTICE) into every project it writes, so
+  "as-is" needs no global Gradle either: the first build may download the
+  Gradle distribution if it is not cached. The wrapper files are third-party
+  source and must be copied verbatim with their licence files; keep the
+  generated-project docs in both READMEs in sync with this.
 - Weaken a provider's refusal into a clamp. A non-positive `durationMs`, a
   malformed `applicationId` and a URL without a scheme are refused **before the
   device is contacted**, because a clamp would have the device do something the
