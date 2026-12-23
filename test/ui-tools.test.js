@@ -78,6 +78,13 @@ const NODE_RECORD_KEYS = [
   'bounds',
   'clickable',
   'enabled',
+  'scrollable',
+  'checkable',
+  'checked',
+  'focusable',
+  'longClickable',
+  'editable',
+  'depth',
 ]
 
 /**
@@ -442,7 +449,7 @@ const SCREEN = [
   node({ index: '1', text: 'alpha target', class: 'android.widget.Button', bounds: '[100,100][300,300]', clickable: 'true', enabled: 'true' }),
   node({ index: '2', text: '', 'content-desc': 'Desc Node', class: 'android.view.View', bounds: '[0,0][10,10]' }),
   node({ index: '3', 'resource-id': 'com.example:id/field', class: 'android.widget.EditText', bounds: '[0,0][20,20]' }),
-  node({ index: '4', class: 'android.widget.SeekBar', bounds: '[0,0][30,30]' }),
+  node({ index: '4', class: 'android.widget.SeekBar', bounds: '[0,0][30,30]', focusable: 'true' }),
   // The bounds-less node comes first on purpose: `resolve` must skip it.
   node({ index: '5', text: 'NoBounds', class: 'android.view.View' }),
   node({ index: '6', text: 'NoBounds', class: 'android.view.View', bounds: '[50,50][150,150]' }),
@@ -647,7 +654,7 @@ test('describe dumps to a path of its own, reads it back, and removes it', async
   const { rt, argv } = await fakeAdb({ screen: SCREEN })
   const tree = await describe(rt, { serial: 'emulator-5554' })
   assert.equal(tree.device.serial, 'emulator-5554')
-  assert.equal(tree.elements.length, 7)
+  assert.equal(tree.elements.length, 6)
   const lines = await argv()
   // The dump path is unique per call, so two concurrent callers cannot read each
   // other's screen and a failed dump has nothing stale to hand back.
@@ -754,7 +761,7 @@ test('a dump displaced by another dump is retried once and then succeeds', { tim
   const report = await describe(harness.rt, { serial: 'emulator-5554' })
   // The second attempt published the screen the first one never wrote.
   assert.equal(report.device.serial, 'emulator-5554')
-  assert.equal(report.elements.length, 7)
+  assert.equal(report.elements.length, 6)
   // Bounded: one retry, not a loop.
   assert.ok(Date.now() - started < 20_000, 'a displaced dump must be recovered by one retry')
   // Two dumps ran for the one call: the displaced attempt and the retry that
@@ -777,8 +784,8 @@ test('two concurrent describes of one device both succeed', async () => {
   ])
   assert.equal(first.device.serial, 'emulator-5554')
   assert.equal(second.device.serial, 'emulator-5554')
-  assert.equal(first.elements.length, 7)
-  assert.equal(second.elements.length, 7)
+  assert.equal(first.elements.length, 6)
+  assert.equal(second.elements.length, 6)
   // The fake ends a dump that another one displaces, and it recorded none: the
   // two dumps never ran at the same time.
   assert.equal(await harness.dumpOverlaps(), '', 'the two dumps must not overlap on one device')
@@ -813,8 +820,8 @@ test('describes of two different devices still run in parallel', async () => {
   ])
   assert.equal(first.device.serial, 'emulator-5554')
   assert.equal(second.device.serial, 'emulator-5556')
-  assert.equal(first.elements.length, 7)
-  assert.equal(second.elements.length, 7)
+  assert.equal(first.elements.length, 6)
+  assert.equal(second.elements.length, 6)
   // The singleton is per device, so neither dump displaced the other.
   assert.equal(await harness.dumpOverlaps(), '', 'dumps on different devices must not displace each other')
   // Both dumps were in flight at the same time: the second one started before
@@ -833,9 +840,9 @@ test('resolve searches text, content description, resource id and class', async 
   const { rt } = await fakeAdb({ screen: SCREEN })
   const cases = [
     ['Alpha', 0, 50, 50],
-    ['Desc Node', 2, 5, 5],
-    ['com.example:id/field', 3, 10, 10],
-    ['android.widget.SeekBar', 4, 15, 15],
+    ['Desc Node', 1, 5, 5],
+    ['com.example:id/field', 2, 10, 10],
+    ['android.widget.SeekBar', 3, 15, 15],
   ]
   for (const [query, index, x, y] of cases) {
     const hit = await resolve(rt, { query, serial: 'emulator-5554' })
@@ -863,7 +870,7 @@ test('resolve is case-insensitive and returns the first match in tree order', as
 test('resolve skips nodes without bounds', async () => {
   const { rt } = await fakeAdb({ screen: SCREEN })
   const hit = await resolve(rt, { query: 'NoBounds', serial: 'emulator-5554' })
-  assert.equal(hit.element.index, 6)
+  assert.equal(hit.element.index, 4)
   // When only a bounds-less node matches, there is nothing to tap, so the call
   // fails rather than returning a coordinate-less "match".
   const only = await fakeAdb({ screen: hierarchy(node({ text: 'NoBounds', class: 'android.view.View' })) })
