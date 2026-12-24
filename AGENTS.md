@@ -18,7 +18,7 @@ on purpose — the browser bundle is written, not generated.
 
 ```bash
 pnpm install                 # the peers, react/react-dom and the type toolchain
-pnpm test                    # 431 tests (422 pass, 0 fail, 9 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
+pnpm test                    # 435 tests (424 pass, 0 fail, 11 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
 pnpm run check               # test + check-bundle + verify-mount + the type gate
 pnpm run typecheck           # tsc --noEmit over the host half and the browser half
 pnpm run verify:mount        # real Cordis Context + real ToolRuntime, all 23 tools dispatched
@@ -445,7 +445,14 @@ and refusals were deliberately strengthened:
   ambiguous default, a configured default that matches none, an explicit
   `serial` paired with a different `avd`, or an implicit pick among several
   ready emulators/devices is refused. Starts of one AVD are serialized in-process
-  by `startLocks`; no cross-process lease is claimed.
+  by `startLocks`; no cross-process lease is claimed. Every launch adds
+  `-no-audio`, `-no-boot-anim` and `-crash-report-mode disabled` before the
+  configured `emulatorArgs`.
+- `buildApp` serializes builds of one project root in-process (`buildLocks`);
+  concurrent calls for the same project wait for their turn instead of
+  overwriting one another's output. A successful build report adds
+  `apkSha256`, the SHA-256 of the APK it selected (also carried through
+  `buildAndRun`). No cross-process lease is claimed.
 - `parseUiAutomator` records nesting `depth`, action flags (`scrollable`,
   `checkable`, `checked`, `focusable`, `longClickable`, `editable`) and
   keeps the raw records. `describe` runs `compactUiElements`: nodes without
@@ -470,10 +477,12 @@ and refusals were deliberately strengthened:
   gains `launchVerification`, optional `warning`, optional `processAlive` and
   `component`; an error or a dead process throws. It is still the same tool name
   and arguments.
-- `lib/util/run.js` uses `taskkill /T /F /PID` on a Windows timeout so a
-  `.cmd`/`.bat` launcher's grandchildren (Gradle, a wedged fake, etc.) do not
-  survive; POSIX still uses the SIGTERM-then-SIGKILL escalation. This is why the
-  former Windows-only wedged-dump skip is gone.
+- `lib/util/run.js` uses `taskkill /T /F /PID` on a Windows timeout. On POSIX
+  every child is spawned `detached` (its own process group), and a timeout
+  signals the whole group — SIGTERM, then SIGKILL after the grace period — so a
+  wrapper's grandchildren (Gradle, a wedged fake, etc.) do not survive either.
+  `startEmulator` uses the same process-group signal for the emulator it
+  starts. This is why the former Windows-only wedged-dump skip is gone.
 
 ## The device-side dump is a singleton, so one device dumps at a time
 
@@ -688,7 +697,7 @@ do not match the runtime API.
 `pnpm run check` is the definition of done: the unit and render suites, then the
 consistency gate, then the mount, then the type gate. `pnpm test` alone is not
 enough — it cannot see the host↔client drift the gate exists for, and it cannot
-see a type error at all. The suite is 431 tests: 422 pass, 0 fail, and 9 are
+see a type error at all. The suite is 435 tests: 424 pass, 0 fail, and 11 are
 skipped on a Windows host (enumerated below).
 
 | Layer | Command | What it proves |
@@ -746,12 +755,13 @@ Three consequences worth knowing:
   would list that machine's AVDs in every suite that starts an emulator. Point
   it at the throwaway tree, as the fake-tool runtimes do.
 
-Nine of them are skipped on a Windows host, and each skip carries its reason
-next to it. Seven are the ones whose contract **is** POSIX: the SIGTERM
+Eleven of them are skipped on a Windows host, and each skip carries its reason
+next to it. Nine are the ones whose contract **is** POSIX: the SIGTERM
 trap-and-escalate cases (the capture that ignores SIGTERM, the child that
 ignores it, and `runBytes()`), a child killed by a signal (Windows has no signal
-deaths), a grandchild holding a pipe open, a non-batch tool spawned directly,
-and a directory symlink fixture (which needs `SeCreateSymbolicLinkPrivilege`).
+deaths), a grandchild holding a pipe open, a timed-out command's process group,
+a timed-out emulator start's wrapper grandchild, a non-batch tool spawned
+directly, and a directory symlink fixture (which needs `SeCreateSymbolicLinkPrivilege`).
 Two more are environmental: the seed-table check, which skips when no
 installed DSH web frontend can be located on the platform (`DSH_WEB_FRONTEND`
 points it at one the default search cannot see); and the UI-backend case, which

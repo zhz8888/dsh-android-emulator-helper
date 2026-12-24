@@ -184,6 +184,7 @@ host 半侧用两个精确 Fetch 路由支撑页面上的按钮：
 - `android_launch_app` 以及 `android_build_and_run` 的启动步骤会用 `cmd package resolve-activity --brief` 解析启动 Activity，运行 `am start -W`，对 `Status: timeout` 通过 `dumpsys activity activities` 确认前台 Activity，并用 `ps -A`（失败时回退 `pidof`）确认应用进程存在。结果增加 `launchVerification`、`processAlive`、可选的 `warning` 与 `component`；`am start` 报错或进程已死时调用失败。设备不支持解析 Activity 时回退到 `monkey`，并用 dumpsys 与进程检查确认。
 - `android_ui_describe` 返回压缩后、按视觉顺序排列的元素：丢弃无文本/描述/动作/可编辑性的节点、小于 9 px² 的节点以及无 bounds 的节点；文本/描述/bounds 相同的重复节点保留最深的一个。记录增加 `scrollable`、`checkable`、`checked`、`focusable`、`longClickable`、`editable` 与 `depth`；结果还可能带 `focus`（来自 dumpsys 的包名与 Activity）以及语义节点少于 8 个时的 `hint`。`android_ui_resolve` 在这棵压缩后的树上匹配。
 - `android_ui_type_text` 会拒绝控制字符，并把文本围绕每个 `%` 拆成多次 `input text` 调用，因此字面量 `%s` 也能按原样输入。非 ASCII 文本仅当设备已安装并启用 ADBKeyBoard 时通过其 base64 广播输入，结束后恢复原输入法；否则调用会给出安装说明并拒绝，绝不自动安装输入法。`android_ui_status` 会报告 `adbKeyboard`。
+- `android_start_emulator` 会在配置的 `emulatorArgs` 之前附加 `-no-audio`、`-no-boot-anim` 与 `-crash-report-mode disabled`。`android_build_app` 的结果增加 `apkSha256`（所选 APK 的 SHA-256），并在同一项目根上串行化并发构建。POSIX 下的超时与 Windows 的 `taskkill /T /F` 一样会向整个子进程组发信号。
 
 `android_screenshot` 的行为值得单独说明：PNG 总会写到磁盘（默认在数据目录的 `screenshots/` 下），同时尝试把图像提交给宿主的附件服务以获得规范的图像块。当前模型未声明图像输入、或部署没有附件服务时，结果会退化为纯文本并附上文件路径，而不会让整次调用失败。
 
