@@ -51,13 +51,13 @@
 | 依赖 | 说明 |
 |---|---|
 | Android SDK | 插件配置页的 `sdkPath`，留空则依次探测 `ANDROID_HOME`、`ANDROID_SDK_ROOT`、注册表、工程的 `local.properties`，以及各磁盘上的常见安装路径。 |
-| platform-tools、emulator 与系统镜像 | `adb` 与 `emulator` 来自 SDK；创建 AVD 需要与目标 API 级别匹配的系统镜像。`PATH` 里找不到 `adb` 时改用 SDK 自带的 `platform-tools` 副本：先在诊断出的 SDK 内保底查找，Windows 上还会扫描各磁盘根目录——装有 SDK 的机器不应被报告为没有 `adb`。 |
+| platform-tools、emulator 与系统镜像 | `adb` 与 `emulator` 来自 SDK；创建 AVD 需要与目标 API 级别匹配的系统镜像。工具先取解析出的 SDK 根目录，再取 `PATH`；仍然找不到 `adb` 时，最后才用 SDK 自带的 `platform-tools` 副本：在诊断出的 SDK 候选目录内保底查找，Windows 上还会扫描各磁盘根目录——装有 SDK 的机器不应被报告为没有 `adb`。 |
 | JDK | `jdkMajor`（默认 `17`）决定构建用哪个 JDK；本机没有该主版本时使用最接近的一个，生成工程的 JVM target 跟随实际使用的 JDK 并钳制在 [17, 21]。 |
 | Gradle | `android_create_app` 会写入内置的 Gradle 8.11.1 wrapper（`gradlew`、`gradlew.bat`、`gradle/wrapper/`）；首次构建若缓存中没有该发行版会先下载，因此无需全局 Gradle。`android_build_app` 优先用工程自带的 `./gradlew`，没有就用 `PATH` 里的 `gradle`；为手写工程生成的 wrapper 固定为本机已安装的 Gradle 版本，但不低于 **8.9**（模板内置的 Android Gradle Plugin 8.7.3 接受的最低版本）。 |
 | 一台设备或一个 AVD | 已连接设备，或一个可启动的 AVD；`autoStartEmulator` 决定工具能否自行启动模拟器。 |
 | Node.js `^24.22.3` 或 `>=26.13.1` | DSH 0.3 宿主运行时。 |
 
-`android_preflight` 会逐项检查上表并给出修复建议；插件页的 **检测环境** 按钮跑的是同一套检查。
+`android_preflight` 会检查上表里的 SDK、SDK 工具、JDK、Gradle、模拟器加速、AVD 与设备并给出修复建议；插件页的 **检测环境** 按钮跑的是同一套检查。
 
 ## 安装
 
@@ -122,7 +122,7 @@ dsh plugin --profile <profile> add @zhz8888/dsh-android-emulator-helper \
 
 host 半侧用两个精确 Fetch 路由支撑页面上的按钮：
 
-- **检测环境** → `GET /api/android-emulator-helper/status`，返回与 `android_preflight` 相同的检查结果，逐条显示状态、详情与修复建议。
+- **检测环境** → `GET /api/android-emulator-helper/status`，返回与 `android_preflight` 相同的检查结果，逐条显示状态、详情与修复建议。该路由没有会话上下文，因此它的项目检查以宿主进程的工作目录为准；`android_preflight` 使用会话工作区。
 - **刷新设备与 AVD** → `GET /api/android-emulator-helper/inventory`，探测 SDK 根目录、AVD 目录（`ANDROID_AVD_HOME`，否则 `$ANDROID_USER_HOME/avd`，否则 `~/.android/avd`）里的 AVD 并与 `emulator -list-avds` 给出的名字合并、已连接设备、已安装 JDK、已装系统镜像/platform/build-tools，用于填充上方的 discovery 下拉框。payload 目录已不存在的记录在两个来源里都会被剔除。正是这次扫描让默认 AVD 下拉框在 emulator 无法运行时也能列出本机 AVD。
 
 页面文案**不走路由**。所有标签、提示与占位符都写在 `locale/en.json` 与 `locale/zh.json` 里；host 半侧读取这两个文件，通过 web server 的 `webserver/index-inject` 表以页面初始化全局变量（`__DSH_ANDROID_EMULATOR_HELPER_LOCALE__`）的形式发布，由 web server 在插件 bundle 之前渲染进 `index.html`。因此浏览器半侧在模块作用域同步读到文案、按 key 查表——页面本身不含任何字符串，两种语言不会各自漂移，而且首帧就是正确语言，不会先显示原始 key 再等 fetch 落地。客户端 bundle 无法读取自己包内的文件，包资源路由又只收图片，所以这张注入表就是文案跨进浏览器的通道。
@@ -184,7 +184,7 @@ host 半侧用两个精确 Fetch 路由支撑页面上的按钮：
 - `android_launch_app` 以及 `android_build_and_run` 的启动步骤会用 `cmd package resolve-activity --brief` 解析启动 Activity，运行 `am start -W`，对 `Status: timeout` 通过 `dumpsys activity activities` 确认前台 Activity，并用 `ps -A`（失败时回退 `pidof`）确认应用进程存在。结果增加 `launchVerification`、`processAlive`、可选的 `warning` 与 `component`；`am start` 报错或进程已死时调用失败。设备不支持解析 Activity 时回退到 `monkey`，并用 dumpsys 与进程检查确认。
 - `android_ui_describe` 返回压缩后、按视觉顺序排列的元素：丢弃无文本/描述/动作/可编辑性的节点、小于 9 px² 的节点以及无 bounds 的节点；文本/描述/bounds 相同的重复节点保留最深的一个。记录增加 `scrollable`、`checkable`、`checked`、`focusable`、`longClickable`、`editable` 与 `depth`；结果还可能带 `focus`（来自 dumpsys 的包名与 Activity）以及语义节点少于 8 个时的 `hint`。`android_ui_resolve` 在这棵压缩后的树上匹配。
 - `android_ui_type_text` 会拒绝控制字符，并把文本围绕每个 `%` 拆成多次 `input text` 调用，因此字面量 `%s` 也能按原样输入。非 ASCII 文本仅当设备已安装并启用 ADBKeyBoard 时通过其 base64 广播输入，结束后恢复原输入法；否则调用会给出安装说明并拒绝，绝不自动安装输入法。`android_ui_status` 会报告 `adbKeyboard`。
-- `android_start_emulator` 会在配置的 `emulatorArgs` 之前附加 `-no-audio`、`-no-boot-anim` 与 `-crash-report-mode disabled`。`android_build_app` 的结果增加 `apkSha256`（所选 APK 的 SHA-256），并在同一项目根上串行化并发构建。POSIX 下的超时与 Windows 的 `taskkill /T /F` 一样会向整个子进程组发信号。
+- `android_start_emulator` 会在配置的 `emulatorArgs` 之前附加 `-no-audio`、`-no-boot-anim` 与 `-crash-report-mode disabled`。`android_build_app` 的结果增加 `apkSha256`（所选 APK 的 SHA-256），并在同一项目根上串行化并发构建；`android_build_and_run` 会把同一轮次一直持有到安装与启动完成。POSIX 下的超时与 Windows 的 `taskkill /T /F` 一样会向整个子进程组发信号。
 
 `android_screenshot` 的行为值得单独说明：PNG 总会写到磁盘（默认在数据目录的 `screenshots/` 下），同时尝试把图像提交给宿主的附件服务以获得规范的图像块。当前模型未声明图像输入、或部署没有附件服务时，结果会退化为纯文本并附上文件路径，而不会让整次调用失败。
 

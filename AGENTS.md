@@ -18,7 +18,7 @@ on purpose — the browser bundle is written, not generated.
 
 ```bash
 pnpm install                 # the peers, react/react-dom and the type toolchain
-pnpm test                    # 435 tests (424 pass, 0 fail, 11 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
+pnpm test                    # 453 tests (438 pass, 0 fail, 15 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
 pnpm run check               # test + check-bundle + verify-mount + the type gate
 pnpm run typecheck           # tsc --noEmit over the host half and the browser half
 pnpm run verify:mount        # real Cordis Context + real ToolRuntime, all 23 tools dispatched
@@ -449,10 +449,24 @@ and refusals were deliberately strengthened:
   `-no-audio`, `-no-boot-anim` and `-crash-report-mode disabled` before the
   configured `emulatorArgs`.
 - `buildApp` serializes builds of one project root in-process (`buildLocks`);
-  concurrent calls for the same project wait for their turn instead of
-  overwriting one another's output. A successful build report adds
+  `buildAndRun` holds that same turn through install and launch, and the queue
+  key is the root's real path so a symlinked or differently-cased spelling
+  shares it. Concurrent calls for the same project wait for their turn instead
+  of overwriting one another's output. A successful build report adds
   `apkSha256`, the SHA-256 of the APK it selected (also carried through
-  `buildAndRun`). No cross-process lease is claimed.
+  `buildAndRun`); a failure to read the APK for hashing is logged and leaves
+  the field absent instead of failing the build. No cross-process lease is
+  claimed.
+- `projectRoot` uses the symlink-aware write gate, so a `projectDir` that links
+  outside the session workspace is refused before Gradle starts. Gradle module
+  discovery reads both Kotlin-DSL `include(":app")` and Groovy
+  `include ':app'` settings files. Timeout settings whose seconds would overflow
+  the 32-bit timer fall back to their default, and `callTimeoutMs` refuses any
+  out-of-range value left. `android_logs` renders up to its requested
+  200000-character ceiling rather than the generic 24k cap, and screenshot
+  admission treats an unknown `inputModalities` list as no image support.
+  `android_screenshot` default filenames carry a random suffix, and a duplicate
+  key in a properties file uses its last value.
 - `parseUiAutomator` records nesting `depth`, action flags (`scrollable`,
   `checkable`, `checked`, `focusable`, `longClickable`, `editable`) and
   keeps the raw records. `describe` runs `compactUiElements`: nodes without
@@ -697,7 +711,7 @@ do not match the runtime API.
 `pnpm run check` is the definition of done: the unit and render suites, then the
 consistency gate, then the mount, then the type gate. `pnpm test` alone is not
 enough — it cannot see the host↔client drift the gate exists for, and it cannot
-see a type error at all. The suite is 435 tests: 424 pass, 0 fail, and 11 are
+see a type error at all. The suite is 453 tests: 438 pass, 0 fail, and 15 are
 skipped on a Windows host (enumerated below).
 
 | Layer | Command | What it proves |
@@ -755,18 +769,20 @@ Three consequences worth knowing:
   would list that machine's AVDs in every suite that starts an emulator. Point
   it at the throwaway tree, as the fake-tool runtimes do.
 
-Eleven of them are skipped on a Windows host, and each skip carries its reason
-next to it. Nine are the ones whose contract **is** POSIX: the SIGTERM
-trap-and-escalate cases (the capture that ignores SIGTERM, the child that
-ignores it, and `runBytes()`), a child killed by a signal (Windows has no signal
-deaths), a grandchild holding a pipe open, a timed-out command's process group,
-a timed-out emulator start's wrapper grandchild, a non-batch tool spawned
-directly, and a directory symlink fixture (which needs `SeCreateSymbolicLinkPrivilege`).
-Two more are environmental: the seed-table check, which skips when no
-installed DSH web frontend can be located on the platform (`DSH_WEB_FRONTEND`
-points it at one the default search cannot see); and the UI-backend case, which
-expects no `adb` to be reachable and skips itself on a machine that has a real
-SDK, because the host resolves one inside an installed SDK. `run()` now uses
+Fifteen of them are skipped on a Windows host, and each skip carries its reason
+next to it. Thirteen are the ones whose contract **is** POSIX or macOS-specific:
+the SIGTERM trap-and-escalate cases (the capture that ignores SIGTERM, the child
+that ignores it, and `runBytes()`), a child killed by a signal (Windows has no
+signal deaths), a grandchild holding a pipe open, a timed-out command's process
+group, a timed-out emulator start's wrapper grandchild, a non-batch tool spawned
+directly, directory symlink fixtures (which need `SeCreateSymbolicLinkPrivilege`),
+a POSIX-chmod unreadable-APK fixture, and the Homebrew JDK symlink case that
+only runs on macOS. Two more are environmental: the seed-table check, which
+skips when no installed DSH web frontend can be located on the platform
+(`DSH_WEB_FRONTEND` points it at one the default search cannot see); and the
+UI-backend case, which expects no `adb` to be reachable and skips itself on a
+machine that has a real SDK, because the host resolves one inside an installed
+SDK. `run()` now uses
 `taskkill /T /F /PID` on a Windows timeout, so the wedged-dump case runs on
 Windows too and its grandchild no longer holds the runner's pipe open.
 
