@@ -181,7 +181,7 @@ test('the configured emulator arguments are passed through to the binary', async
   // is what lets an argument contain a space without quoting. The trailing
   // `-gpu swiftshader_indirect` line therefore reaches the binary as a single
   // argument, not as two.
-  assert.deepEqual(argv, ['-avd', 'Fake_AVD', '-no-snapshot-load', '-gpu swiftshader_indirect'])
+  assert.deepEqual(argv, ['-avd', 'Fake_AVD', '-no-audio', '-no-boot-anim', '-crash-report-mode', 'disabled', '-no-snapshot-load', '-gpu swiftshader_indirect'])
 })
 
 test('an AVD name is sanitised before it becomes the transcript file name', async () => {

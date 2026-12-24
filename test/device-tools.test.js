@@ -810,7 +810,7 @@ test('a unique substring of the configured default still resolves', async () => 
   rt.settings.defaultAvd = 'Beta'
   await assert.rejects(() => startEmulator(rt, {}), /exited during startup/)
   const [argv] = await argvs(paths.spawnArgv)
-  assert.deepEqual(argv, ['-avd', 'Beta_AVD'])
+  assert.deepEqual(argv, ['-avd', 'Beta_AVD', '-no-audio', '-no-boot-anim', '-crash-report-mode', 'disabled'])
 })
 
 test('a substring of the configured default is refused when it matches several AVDs', async () => {
@@ -901,7 +901,7 @@ test('an exact AVD name wins over a longer name that contains it', async () => {
   })
   await assert.rejects(() => startEmulator(rt, { avd: 'Pixel' }), /exited during startup/)
   const [argv] = await argvs(paths.spawnArgv)
-  assert.deepEqual(argv, ['-avd', 'Pixel'])
+  assert.deepEqual(argv, ['-avd', 'Pixel', '-no-audio', '-no-boot-anim', '-crash-report-mode', 'disabled'])
 })
 
 test('an AVD name is trimmed before it is matched and passed to -avd', async () => {
@@ -914,7 +914,7 @@ test('an AVD name is trimmed before it is matched and passed to -avd', async () 
   })
   await assert.rejects(() => startEmulator(rt, { avd: '  Pixel_10  ' }), /exited during startup/)
   const [argv] = await argvs(paths.spawnArgv)
-  assert.deepEqual(argv, ['-avd', 'Pixel_10'])
+  assert.deepEqual(argv, ['-avd', 'Pixel_10', '-no-audio', '-no-boot-anim', '-crash-report-mode', 'disabled'])
 })
 
 test('a blank AVD name is refused before an emulator is spawned', async () => {
