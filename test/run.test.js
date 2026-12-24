@@ -172,7 +172,8 @@ test('a timed-out command signals its whole process group, not just the direct c
   const dir = await mkdtemp(path.join(tmpdir(), 'aemh-pgroup-'))
   const pidFile = path.join(dir, 'grandchild.pid')
   const script = 'sleep 30 & echo $! > ' + JSON.stringify(pidFile) + '; wait'
-  const out = await run(['/bin/sh', '-c', script], { timeout: 200 })
+  // 200ms was too tight for the shell to even write its pidfile on a loaded machine.
+  const out = await run(['/bin/sh', '-c', script], { timeout: 1_500 })
   assert.equal(out.timed, true)
   const pid = Number((await readFile(pidFile, 'utf8')).trim())
   assert.ok(pid > 0, 'the shell recorded the grandchild pid')

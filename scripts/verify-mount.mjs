@@ -86,7 +86,10 @@ check('the native tool registry mounted', true)
 //   both slow and non-deterministic. Proving that a boot works is `smoke.mjs`'s
 //   job, on a machine that has an SDK; here the tools are expected to fail
 //   inside their provider, which is exactly what the checks below assert.
-const scratch = path.join(ROOT, '.tmp-verify-mount-data')
+// A run token keeps parallel gate copies from deleting each other's scratch.
+const runToken = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+const scratch = path.join(ROOT, `.tmp-verify-mount-data-${runToken}`)
+const projectDir = `.tmp-verify-mount-${runToken}`
 
 // `android_list_avds` reads the AVD directory as well as `emulator -list-avds`,
 // so its home is pinned to a scratch tree holding one complete record. Without
@@ -166,7 +169,7 @@ const DEVICE_TOOLS = [
   ['android_start_emulator', { avd: '__verify_mount_no_such_avd__', timeoutMs: 5_000 }],
   ['android_stop_emulator', { serial: ABSENT }],
   ['android_create_avd', { name: '__verify_mount_no_such_avd__', packageId: 'system-images;android-99;default;arm64-v8a' }],
-  ['android_create_app', { name: 'VerifyMountProbe', dir: '.tmp-verify-mount', overwrite: true }],
+  ['android_create_app', { name: 'VerifyMountProbe', dir: projectDir, overwrite: true }],
   ['android_build_app', { timeoutMs: 10_000 }],
   ['android_build_and_run', { timeoutMs: 10_000 }],
   ['android_install_app', { serial: ABSENT, apkPath: '/nonexistent/verify-mount.apk' }],
@@ -290,7 +293,7 @@ rmSync(scratch, { recursive: true, force: true })
 // `android_create_app` generates a real project into the repository; a gate that
 // leaves it behind turns a run artifact into something every later command has
 // to ignore.
-rmSync(path.join(ROOT, '.tmp-verify-mount'), { recursive: true, force: true })
+rmSync(path.join(ROOT, projectDir), { recursive: true, force: true })
 
 console.log(failures === 0 ? '\nverify-mount: OK' : `\nverify-mount: ${failures} failure(s)`)
 process.exit(failures === 0 ? 0 : 1)

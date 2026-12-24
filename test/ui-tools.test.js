@@ -78,7 +78,7 @@ const DUMP_OVERLAP_WINDOW_S = 1
  * overlap on a loaded machine, short enough that a serialized implementation
  * fails in seconds.
  */
-const RENDEZVOUS_TIMEOUT_S = 5
+const RENDEZVOUS_TIMEOUT_S = 15
 
 const NODE_RECORD_KEYS = [
   'index',
