@@ -18,7 +18,7 @@ on purpose — the browser bundle is written, not generated.
 
 ```bash
 pnpm install                 # the peers, react/react-dom and the type toolchain
-pnpm test                    # 411 tests (402 pass, 0 fail, 9 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
+pnpm test                    # 428 tests (419 pass, 0 fail, 9 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
 pnpm run check               # test + check-bundle + verify-mount + the type gate
 pnpm run typecheck           # tsc --noEmit over the host half and the browser half
 pnpm run verify:mount        # real Cordis Context + real ToolRuntime, all 23 tools dispatched
@@ -686,7 +686,7 @@ do not match the runtime API.
 `pnpm run check` is the definition of done: the unit and render suites, then the
 consistency gate, then the mount, then the type gate. `pnpm test` alone is not
 enough — it cannot see the host↔client drift the gate exists for, and it cannot
-see a type error at all. The suite is 411 tests: 402 pass, 0 fail, and 9 are
+see a type error at all. The suite is 428 tests: 419 pass, 0 fail, and 9 are
 skipped on a Windows host (enumerated below).
 
 | Layer | Command | What it proves |
