@@ -350,3 +350,12 @@ test('the bundled skill declares the fields the loader requires', async () => {
   assert.match(body, /INSTALL_ENVIRONMENT\.md/)
   assert.ok(!/mcp__/.test(body), 'the DSH port must not refer to MCP-prefixed tool names')
 })
+
+test('the android_logs renderer honours limits above the generic 24k text cap', () => {
+  const { ctx, record } = fakeContext()
+  apply(ctx, configWith())
+  const logs = record.tools.find((tool) => tool.name === 'android_logs')
+  const blocks = logs.output.render({ limit: 100_000 }, { output: 'x'.repeat(100_000) })
+  assert.ok(blocks[0].text.length > 24_000, 'the requested limit must not be cut back to 24k')
+  assert.match(blocks[0].text, /x{1000}/)
+})

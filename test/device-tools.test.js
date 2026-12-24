@@ -641,7 +641,7 @@ test('the default path lands under the configured data directory', async () => {
   const { rt } = await shotRuntime()
   const capture = await shot(rt, { serial: 'R58M12ABCDE' })
   assert.match(capture.path, /^data[\\/]screenshots[\\/].+\.png$/)
-  assert.match(capture.path, /-R58M12ABCDE\.png$/)
+  assert.match(capture.path, /-R58M12ABCDE-[0-9a-f]+\.png$/)
   assert.deepEqual((await readFile(capture.absolutePath)).subarray(0, 8), PNG_MAGIC)
 })
 
