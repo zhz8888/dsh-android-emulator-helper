@@ -363,3 +363,13 @@ test('create emits the bundled Gradle wrapper so the project needs no global Gra
   assert.equal(found.hasWrapper, true)
   assert.equal(found.warnings.some((warning) => /Gradle wrapper/.test(warning)), false)
 })
+
+test('a Groovy settings file without parentheses still names its modules', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-groovy-'))
+  await writeFile(path.join(root, 'settings.gradle'), "include ':core', ':mobile'\n// include ':ghost'\n", 'utf8')
+  await writeModule(root, 'core', 'android { namespace = "com.example.core" }\n')
+  await writeModule(root, 'mobile', 'android { namespace = "com.example.app"\n defaultConfig { applicationId = "com.example.app" } }\n')
+  const found = await discover(runtimeAt(root), root)
+  assert.deepEqual(found.modules, [':core', ':mobile'])
+  assert.equal(found.applicationModule, ':mobile')
+})

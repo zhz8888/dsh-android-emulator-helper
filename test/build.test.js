@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { applicationIdFor, discover, findApks } from '../lib/providers/project.js'
-import { buildApp, parseAaptBadging, wrapperGradleVersion } from '../lib/providers/build.js'
+import { buildAndRun, buildApp, parseAaptBadging, wrapperGradleVersion } from '../lib/providers/build.js'
 import { createRuntime } from '../lib/runtime.js'
 import { writeFakeTool } from './helpers/fake-tool.mjs'
 
@@ -423,4 +423,93 @@ test('wrapper pinning keeps an installed Gradle at or above the floor', () => {
   assert.equal(wrapperGradleVersion('9.0'), '9.0')
   assert.equal(wrapperGradleVersion(undefined), '8.9')
   assert.equal(wrapperGradleVersion('not-a-version'), '8.9')
+})
+
+test('buildApp refuses a projectDir that escapes the workspace through a symbolic link', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-link-'))
+  const outside = await mkdtemp(path.join(tmpdir(), 'aemh-outside-'))
+  await symlink(outside, path.join(root, 'linked'), 'dir')
+  await assert.rejects(() => buildApp(runtimeAt(root, path.join(root, 'data')), { projectDir: 'linked' }), /symbolic link/)
+})
+
+test('a symlinked project directory shares the build queue with its real root', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-buildalias-'))
+  await writeFile(path.join(root, 'settings.gradle.kts'), 'include(":app")\n', 'utf8')
+  await moduleDir(root, 'app', 'android { defaultConfig { applicationId = "com.example.app" } }\n', true)
+  const trace = path.join(root, 'build-trace.txt')
+  await writeFakeTool(root, 'gradlew', [{ append: [trace, 'start\n'] }, { sleep: 0.4 }, { append: [trace, 'end\n'] }, { exit: 0 }], { launcher: 'bat' })
+  await symlink(root, path.join(root, 'alias'), 'dir')
+  const rt = runtimeAt(root, path.join(root, 'data'))
+  const [first, second] = await Promise.all([buildApp(rt, {}), buildApp(rt, { projectDir: 'alias' })])
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  const lines = (await readFile(trace, 'utf8')).trim().split(/\r?\n/)
+  assert.deepEqual(lines, ['start', 'end', 'start', 'end'])
+})
+
+test('buildApp validates timeoutMs before it could generate a Gradle wrapper', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-tmo-'))
+  await writeFile(path.join(root, 'settings.gradle.kts'), 'include(":app")\n', 'utf8')
+  await moduleDir(root, 'app', 'android { defaultConfig { applicationId = "com.example.app" } }\n', true)
+  const bin = path.join(root, 'bin')
+  await mkdir(bin, { recursive: true })
+  const argv = path.join(root, 'gradle-argv.txt')
+  await writeFakeTool(bin, 'gradle', [{ appendLines: argv }, { exit: 0 }])
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` }
+  await assert.rejects(() => buildApp(runtimeAt(root, path.join(root, 'data'), env), { timeoutMs: 0 }), /Invalid timeoutMs: 0/)
+  await assert.rejects(async () => readFile(argv, 'utf8'), /ENOENT/)
+})
+
+test('an unreadable APK leaves apkSha256 undefined instead of failing the build report', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-shaerr-'))
+  await writeFile(path.join(root, 'settings.gradle.kts'), 'include(":app")\n', 'utf8')
+  await moduleDir(root, 'app', 'android { defaultConfig { applicationId = "com.example.app" } }\n', true)
+  await fakeGradle(root)
+  const apk = path.join(root, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')
+  await chmod(apk, 0o000)
+  try {
+    const report = await buildApp(runtimeAt(root, path.join(root, 'data')), {})
+    assert.equal(report.ok, true)
+    assert.equal(report.apkSha256, undefined)
+  } finally {
+    await chmod(apk, 0o644)
+  }
+})
+
+test('buildAndRun keeps the project turn while it selects a device', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-runlock-'))
+  await writeFile(path.join(root, 'settings.gradle.kts'), 'include(":app")\n', 'utf8')
+  await moduleDir(root, 'app', 'android { defaultConfig { applicationId = "com.example.app" } }\n', true)
+  const trace = path.join(root, 'trace.txt')
+  await writeFakeTool(root, 'gradlew', [
+    { append: [trace, 'build-start\n'] },
+    { sleep: 0.15 },
+    { append: [trace, 'build-end\n'] },
+    { exit: 0 },
+  ], { launcher: 'bat' })
+  const bin = path.join(root, 'bin')
+  await mkdir(bin, { recursive: true })
+  await writeFakeTool(bin, 'adb', [
+    { ifSub: 'devices', then: [{ append: [trace, 'adb-start\n'] }, { sleep: 0.3 }, { append: [trace, 'adb-end\n'] }, { exit: 0 }] },
+    { exit: 1 },
+  ])
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, ANDROID_AVD_HOME: path.join(root, 'avd') }
+  const rt = createRuntime({
+    config: {
+      dataDir: { get: () => path.join(root, 'data') },
+      buildTimeoutSeconds: { get: () => 30 },
+      sdkPath: { get: () => path.join(root, 'data') },
+      autoStartEmulator: { get: () => false },
+    },
+    cwd: root,
+    env,
+    logger: { info() {}, warn() {}, error() {} },
+  })
+  const [first, second] = await Promise.allSettled([buildAndRun(rt, {}), buildAndRun(rt, {})])
+  assert.equal(first.status, 'rejected')
+  assert.equal(second.status, 'rejected')
+  assert.match(String(first.reason), /No ready Android device/)
+  assert.match(String(second.reason), /No ready Android device/)
+  const lines = (await readFile(trace, 'utf8')).trim().split(/\r?\n/)
+  assert.deepEqual(lines, ['build-start', 'build-end', 'adb-start', 'adb-end', 'build-start', 'build-end', 'adb-start', 'adb-end'])
 })
