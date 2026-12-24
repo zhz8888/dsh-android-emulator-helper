@@ -322,6 +322,24 @@ test('a symbolic link inside the workspace cannot carry a write outside', { skip
   }
 })
 
+test('a Windows directory junction cannot carry a write outside the workspace', { skip: process.platform !== 'win32' }, async () => {
+  // A directory junction needs no SeCreateSymbolicLinkPrivilege, so the link
+  // branch is exercisable on a stock Windows host. It also covers a dangling
+  // junction: lstat sees the link while realpath would report ENOENT.
+  const workspace = await mkdtemp(path.join(tmpdir(), 'aemh-ws-junction-'))
+  const outside = await mkdtemp(path.join(tmpdir(), 'aemh-out-junction-'))
+  try {
+    await symlink(outside, path.join(workspace, 'link'), 'junction')
+    await assert.rejects(() => insideForWrite(workspace, 'link/escaped.txt'), /symbolic link/)
+    await symlink(path.join(outside, 'missing'), path.join(workspace, 'dangling'), 'junction')
+    await assert.rejects(() => insideForWrite(workspace, 'dangling/escaped.txt'), /symbolic link/)
+    assert.equal(await insideForWrite(workspace, 'safe/file.txt'), path.join(workspace, 'safe', 'file.txt'))
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
 // ---------------------------------------------------------------------------
 // Preflight verdict
 // ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../lib/runtime.js'
 import { readPropertiesValue, unescapePropertiesValue } from '../lib/util/properties.js'
+import { decodeWindowsText, expandEnvRefs } from '../lib/util/windows.js'
 import { androidAvdHome, androidEnv, androidUserHome, isSdkRoot, javaHomeInfo, sdkRoots } from '../lib/providers/sdk.js'
 
 /**
@@ -73,6 +74,53 @@ test('a properties file without the key yields nothing', async (t) => {
   const file = path.join(dir, 'local.properties')
   await writeFile(file, 'other=value\n')
   assert.equal(await readPropertiesValue(file, 'sdk.dir'), undefined)
+})
+
+test('properties logical lines accept whitespace separators and backslash continuations', async (t) => {
+  const dir = await scratch(t)
+  const file = path.join(dir, 'gradle.properties')
+  await writeFile(
+    file,
+    [
+      '   # leading-space comment',
+      '! bang comment',
+      'sdk.dir    C:\\\\Android\\\\Sdk',
+      'path.colon: /opt/android/sdk',
+      'continued=first\\',
+      '    second\\',
+      '\tthird',
+      'trailing=value   ',
+      'escaped\\ key=escaped separator',
+      '',
+    ].join('\n'),
+  )
+  assert.equal(await readPropertiesValue(file, 'sdk.dir'), 'C:\\Android\\Sdk')
+  assert.equal(await readPropertiesValue(file, 'path.colon'), '/opt/android/sdk')
+  assert.equal(await readPropertiesValue(file, 'continued'), 'firstsecondthird')
+  assert.equal(await readPropertiesValue(file, 'trailing'), 'value   ')
+  assert.equal(await readPropertiesValue(file, 'escaped key'), 'escaped separator')
+  assert.equal(await readPropertiesValue(file, 'sdk'), undefined)
+})
+
+test('Windows console output uses the actual OEM table and a safe fallback', async () => {
+  // CP437 byte 0x82 is e-acute. The old ibm866 mapping decoded it as a
+  // different glyph, corrupting every accented character of a path.
+  assert.equal(await decodeWindowsText(Buffer.from([0x82, 0x41]), 437), 'éA')
+  // CP866 is a real decoder label rather than a windows-1252 guess.
+  assert.equal(await decodeWindowsText(Buffer.from([0x80]), 866), 'А')
+  // A tabulated windows-125x page keeps its own mapping.
+  assert.equal(await decodeWindowsText(Buffer.from([0x80]), 1252), '€')
+  // An untabulated page falls back to windows-1252, not UTF-8 (0x80 would be
+  // a replacement character under UTF-8) and not an exception that kills
+  // registry-backed SDK discovery.
+  assert.equal(await decodeWindowsText(Buffer.from([0x80, 0x41]), 9999), '€A')
+})
+
+test('registry environment expansion matches variable names case-insensitively', () => {
+  const env = { SYSTEMROOT: 'C:\\Windows', Path: 'C:\\Tools' }
+  assert.equal(expandEnvRefs('%SystemRoot%\\System32', env), 'C:\\Windows\\System32')
+  assert.equal(expandEnvRefs('%PATH%', env), 'C:\\Tools')
+  assert.equal(expandEnvRefs('%UNKNOWN%', env), '%UNKNOWN%')
 })
 
 // ---------------------------------------------------------------------------

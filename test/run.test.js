@@ -232,6 +232,26 @@ test(
   },
 )
 
+test('partial stdout and stderr survive a grandchild that holds the pipes open', { timeout: 20_000 }, async () => {
+  // The direct child writes a diagnostic and exits; its unref'd grandchild
+  // inherits both pipes and stays alive past the drain window. The close event
+  // never fires for the direct child while that grandchild lives, so the
+  // bounded exit timer settles first. The collector must still return what
+  // arrived, rather than discarding output along with the timed-out drain.
+  const script = [
+    "const { spawn } = require('node:child_process')",
+    "process.stdout.write('partial-out\\n')",
+    "process.stderr.write('partial-err\\n')",
+    "const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true })",
+    "grandchild.unref()",
+  ].join('\n')
+  const out = await run([process.execPath, '-e', script], { timeout: 15_000 })
+  assert.equal(out.code, 0)
+  assert.equal(out.timed, false)
+  assert.match(out.stdout, /partial-out/)
+  assert.match(out.stderr, /partial-err/)
+})
+
 test('brief still prefers real output when there is any', () => {
   const withOutput = { cmd: ['adb'], code: 1, stdout: 'boom', stderr: '', timed: false }
   assert.equal(brief(withOutput), 'boom')
