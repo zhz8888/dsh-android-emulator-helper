@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -300,6 +301,30 @@ test('the Kotlin hard-keyword set covers the words that break a package declarat
   }
   for (const soft of ['value', 'get', 'set', 'field', 'where', 'by']) {
     assert.equal(KOTLIN_HARD_KEYWORDS.has(soft), false, `${soft} is a soft keyword and a legal identifier`)
+  }
+})
+
+test('create refuses a Windows junction inside the project before writing any file', { skip: process.platform !== 'win32' }, async () => {
+  // The project root can be an ordinary fresh directory while a module folder
+  // below it is a link out of the workspace. The old check validated only the
+  // root and then wrote/copied file after file through the link. Every target
+  // is validated before the first write, so a failure leaves the workspace
+  // untouched and writes nothing through the junction.
+  const base = await mkdtemp(path.join(tmpdir(), 'aemh-create-junction-'))
+  try {
+    const workspace = path.join(base, 'ws')
+    const outside = path.join(base, 'outside')
+    await mkdir(path.join(workspace, 'App'), { recursive: true })
+    await mkdir(outside, { recursive: true })
+    await symlink(outside, path.join(workspace, 'App', 'app'), 'junction')
+    await assert.rejects(
+      () => create(runtimeAt(workspace), { name: 'App', dir: 'App' }),
+      /symbolic link/,
+    )
+    assert.equal(existsSync(path.join(workspace, 'App', 'settings.gradle.kts')), false, 'no template file may be written before validation completes')
+    assert.equal(existsSync(path.join(outside, 'build.gradle.kts')), false, 'nothing may be written through the junction')
+  } finally {
+    await rm(base, { recursive: true, force: true })
   }
 })
 
