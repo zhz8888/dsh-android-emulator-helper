@@ -715,6 +715,7 @@ test('an escaping screenshot path is refused before the capture runs', async () 
     false,
     'no capture may run for a refused path',
   )
+  assert.deepEqual(invocations, [], 'no device query may run before the path is validated')
 })
 
 // ---------------------------------------------------------------------------

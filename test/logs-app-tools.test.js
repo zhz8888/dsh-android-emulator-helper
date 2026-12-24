@@ -222,7 +222,14 @@ test('an invalid application id is refused before the device is queried for a PI
     /Invalid Android application id/,
   )
   const calls = await argv()
-  assert.equal(calls.some((line) => line.includes('pidof') || line.includes('logcat')), false)
+  assert.deepEqual(calls, [], 'no adb command may run for an invalid application id')
+})
+
+test('a non-positive timeoutMs is refused before the device is contacted', async () => {
+  const { rt, argv } = await fakeAdb({ logcat: LOGCAT })
+  await assert.rejects(() => logs(rt, { serial: 'R58M12ABCDE', timeoutMs: 0 }), /Invalid timeoutMs: 0/)
+  await assert.rejects(() => logs(rt, { serial: 'R58M12ABCDE', timeoutMs: -5 }), /Invalid timeoutMs: -5/)
+  assert.deepEqual(await argv(), [], 'no device may be resolved for an invalid log timeout')
 })
 
 /*
