@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -394,4 +394,33 @@ test('a jdkMajor that names no major is never reported as an exact match', async
   const rt = runtime({ env: { JAVA_HOME: jdk }, settings: { jdkMajor: 'not-a-version' } })
   const info = await javaHomeInfo(rt)
   assert.equal(info.exact, false)
+})
+
+test('a duplicate properties key uses the last value', async (t) => {
+  const dir = await scratch(t)
+  const file = path.join(dir, 'local.properties')
+  await writeFile(file, 'sdk.dir=/first\nsdk.dir=/second\n')
+  assert.equal(await readPropertiesValue(file, 'sdk.dir'), '/second')
+})
+
+test('a Homebrew-style JDK symlink is discovered', { skip: process.platform !== 'darwin' }, async (t) => {
+  const dir = await scratch(t)
+  const cellar = path.join(dir, 'cellar', 'openjdk@17')
+  const home = path.join(cellar, 'libexec', 'openjdk.jdk', 'Contents', 'Home')
+  await writeJdkBinaries(home)
+  const vm = path.join(dir, 'Library', 'Java', 'JavaVirtualMachines')
+  await mkdir(vm, { recursive: true })
+  await symlink(cellar, path.join(vm, 'openjdk@17'), 'dir')
+  const { listJavaHomes } = await import('../lib/providers/sdk.js')
+  const rt = runtime({ cwd: dir, env: { HOME: dir, USERPROFILE: dir, PATH: '' } })
+  const homes = await listJavaHomes(rt)
+  assert.ok(homes.some((item) => item.major === '17' && path.resolve(item.home) === path.resolve(path.join(vm, 'openjdk@17', 'libexec', 'openjdk.jdk', 'Contents', 'Home'))))
+})
+
+test('sdkRoots reads the candidate SDK from the runtime HOME', async (t) => {
+  const dir = await scratch(t)
+  await mkdir(path.join(dir, 'Library', 'Android', 'sdk'), { recursive: true })
+  const rt = runtime({ cwd: dir, env: { HOME: dir, USERPROFILE: dir, PATH: '' } })
+  const roots = await sdkRoots(rt)
+  assert.ok(roots.includes(path.join(dir, 'Library', 'Android', 'sdk')))
 })
