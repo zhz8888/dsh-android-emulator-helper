@@ -286,3 +286,16 @@ test('callTimeoutMs converts seconds and refuses a non-positive override', () =>
   assert.throws(() => callTimeoutMs(2_147_483_648, 3), /Invalid timeoutMs: 2147483648/)
   assert.throws(() => callTimeoutMs(99_999_999_999, 3), /Invalid timeoutMs/)
 })
+
+test('callTimeoutMs refuses a setting whose milliseconds overflow the timer', () => {
+  assert.equal(callTimeoutMs(undefined, 3), 3_000)
+  assert.throws(() => callTimeoutMs(undefined, 2_147_484), /Invalid timeout setting/)
+  assert.throws(() => callTimeoutMs(undefined, Number.POSITIVE_INFINITY), /Invalid timeout setting/)
+})
+
+test('runBytes returns an empty byte buffer when the command cannot start', async () => {
+  const out = await runBytes([process.execPath, 'x\u0000y'])
+  assert.equal(out.code, 127)
+  assert.ok(Buffer.isBuffer(out.bytes))
+  assert.equal(out.bytes.length, 0)
+})

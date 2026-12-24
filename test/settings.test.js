@@ -177,3 +177,20 @@ test('the emulator-arguments example is one argv token per line', () => {
   assert.match(field.hint?.zh ?? '', /每行一个参数/)
   assert.match(field.hint?.en ?? '', /^One argument per line/)
 })
+
+test('a timeout setting beyond the timer ceiling falls back to the default', () => {
+  const settings = readSettings(
+    liveConfig({ bootTimeoutSeconds: 2_147_484, buildTimeoutSeconds: 2_147_484 }),
+    {},
+  )
+  assert.equal(settings.bootTimeoutSeconds, 180)
+  assert.equal(settings.buildTimeoutSeconds, 600)
+})
+
+test('an out-of-range stored select value falls through to the legacy environment variable', () => {
+  const settings = readSettings(
+    { systemImageVariant: { get: () => 'not_a_variant' } },
+    { ANDROID_PLUGIN_SYSTEM_IMAGE_VARIANT: 'google_apis' },
+  )
+  assert.equal(settings.systemImageVariant, 'google_apis')
+})

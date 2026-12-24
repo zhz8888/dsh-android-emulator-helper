@@ -176,3 +176,14 @@ test('a .bat reports its own exit code', { skip: process.platform !== 'win32' },
   const out = await run([bat], { timeout: 20_000 })
   assert.equal(out.code, 7)
 })
+
+test('cmd.exe dynamic variables that are not env names are still refused', () => {
+  for (const reference of ['__CD__', '__APPDIR__', 'HIGHESTNUMANODENUMBER']) {
+    assert.throws(() => cmdQuote(`a%${reference}%b`, {}), /batch variable/)
+  }
+})
+
+test('a trailing backslash is doubled so it cannot escape the closing quote', () => {
+  assert.equal(cmdQuote('C:\\work\\project\\', {}), '"C:\\work\\project\\\\"')
+  assert.equal(cmdQuote('C:\\work\\project', {}), '"C:\\work\\project"')
+})
