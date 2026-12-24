@@ -268,3 +268,14 @@ test('host ABI compatibility refuses the two QEMU2-hard combinations', () => {
   assert.equal(abiCompatible('armeabi-v7a', 'x64'), false)
   assert.equal(abiCompatible(undefined, 'x64'), true, 'unknown ABI is left to the emulator')
 })
+
+test('the lossless-JSON projection keeps an own __proto__ key as data', async () => {
+  const { toLosslessJson } = await import('../lib/util/content.js')
+  const raw = JSON.parse('{"__proto__":{"polluted":true},"ok":1}')
+  const out = toLosslessJson(raw)
+  assert.equal(Object.getPrototypeOf(out), Object.prototype)
+  assert.equal(Object.hasOwn(out, '__proto__'), true, 'the key must survive as an own property')
+  assert.deepEqual(out['__proto__'], { polluted: true })
+  assert.equal(JSON.parse(JSON.stringify(out))['__proto__'].polluted, true)
+  assert.equal({}.polluted, undefined)
+})
