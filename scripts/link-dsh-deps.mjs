@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -141,12 +141,30 @@ function isLink(candidate) {
  */
 function replaceWithLink(source, link, platform = process.platform) {
   const type = platform === 'win32' ? 'junction' : 'dir'
+  const resolvedSource = path.resolve(source)
+  const resolvedLink = path.resolve(link)
+  // A relative --app used to produce a relative link target that resolved
+  // against node_modules instead of the caller's directory, and --app pointing
+  // at this repository made the source equal the very entry being replaced:
+  // the package was renamed to the backup, linked to its own old path, and
+  // then the backup — the only real copy — was deleted. Refuse both.
+  if (samePath(resolvedSource, resolvedLink, platform) || isInside(resolvedLink, resolvedSource)) {
+    throw new Error(
+      `refusing to link ${path.relative(ROOT, resolvedLink)} to ${resolvedSource}: the source is the link target itself (check --app / --profile)`,
+    )
+  }
+  let realSource
+  try {
+    realSource = realpathSync(resolvedSource)
+  } catch (error) {
+    throw new Error(`the source ${resolvedSource} cannot be resolved: ${error instanceof Error ? error.message : String(error)}`)
+  }
   const temporary = `${link}.tmp-${process.pid}`
   const backup = `${link}.bak-${process.pid}`
   rmSync(temporary, { recursive: true, force: true })
   rmSync(backup, { recursive: true, force: true })
   try {
-    symlinkSync(source, temporary, type)
+    symlinkSync(resolvedSource, temporary, type)
   } catch (error) {
     rmSync(temporary, { recursive: true, force: true })
     throw new Error(
@@ -160,20 +178,56 @@ function replaceWithLink(source, link, platform = process.platform) {
       moved = true
     }
     renameSync(temporary, link)
+    // Verify the new link actually resolves to the source before the backup is
+    // removed; otherwise the previous entry is restored instead of destroyed.
+    if (!samePath(realpathSync(link), realSource, platform)) {
+      throw new Error(`the new link does not resolve to ${realSource}`)
+    }
     if (moved) rmSync(backup, { recursive: true, force: true })
   } catch (error) {
     rmSync(temporary, { recursive: true, force: true })
-    if (moved && !entryExists(link)) {
-      try {
-        renameSync(backup, link)
-      } catch {
-        // The restore failed too; the message below still says what was lost.
+    if (moved) {
+      // Only the entry this call put at `link` may be removed here; the
+      // previous entry is in `backup` and is restored when possible.
+      if (entryExists(link)) rmSync(link, { recursive: true, force: true })
+      if (!entryExists(link)) {
+        try {
+          renameSync(backup, link)
+        } catch {
+          // The restore failed too; the message below still says what was lost.
+        }
       }
     }
     throw new Error(
       `could not replace ${path.relative(ROOT, link)}: ${error instanceof Error ? error.message : String(error)}${moved ? ` (the previous entry is at ${path.basename(backup)})` : ''}`,
     )
   }
+}
+
+/**
+ * Whether two paths name the same entry, folding case where the platform does.
+ *
+ * @param {string} left - one path.
+ * @param {string} right - the other path.
+ * @param {NodeJS.Platform} [platform] - the platform whose rules apply.
+ * @returns {boolean} true when they are the same path.
+ */
+function samePath(left, right, platform = process.platform) {
+  const a = path.resolve(left)
+  const b = path.resolve(right)
+  return platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/**
+ * Whether `child` is strictly below `parent`.
+ *
+ * @param {string} parent - the containing directory.
+ * @param {string} child - the candidate path.
+ * @returns {boolean} true when child lies inside parent.
+ */
+function isInside(parent, child) {
+  const relative = path.relative(parent, child)
+  return relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative)
 }
 
 if (process.argv.includes('--clean')) {
@@ -198,8 +252,12 @@ if (process.argv.includes('--clean')) {
   process.exit(0)
 }
 
-const appDir = arg('app', defaultAppDirectory())
-const profileDir = arg('profile', defaultProfileDirectory())
+// Resolve every path the user supplied: a relative --app or --profile would
+// otherwise reach symlinkSync as a relative target and resolve against
+// node_modules/@deepseek-ai instead of the directory the user named.
+const appDirValue = arg('app', defaultAppDirectory())
+const appDir = appDirValue === undefined ? undefined : path.resolve(appDirValue)
+const profileDir = path.resolve(arg('profile', defaultProfileDirectory()))
 
 mkdirSync(TARGET, { recursive: true })
 
@@ -238,4 +296,4 @@ if (missing.length > 0) {
 }
 
 console.log(`\n${linked}/${PACKAGES.length} runtime packages linked${failed > 0 ? `, ${failed} failed` : ''}. Run \`pnpm run check\` next.`)
-process.exit(failed > 0 ? 1 : 0)
+process.exit(failed > 0 || missing.length > 0 ? 1 : 0)

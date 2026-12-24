@@ -58,6 +58,35 @@ if (withEmulator) {
   // therefore runs in `finally`, so a failed step, a thrown provider or an
   // operator's interrupt cannot leave either behind.
   const projectDir = path.resolve(runtime.cwd, '.tmp-smoke-app')
+  // Cleanup is idempotent and shared by the normal finally path and the signal
+  // handlers below. Ctrl-C used to terminate Node before finally ran, leaving
+  // the booted emulator and the generated Gradle project behind.
+  /** @type {Promise<void> | undefined} */
+  let cleanupTask
+  const cleanup = () => {
+    cleanupTask ??= (async () => {
+      if (started.ok) {
+        const { stopEmulator } = await import('../lib/providers/avd.js')
+        await step('android_stop_emulator', () => stopEmulator(runtime, { serial: started.value.serial }))
+      }
+      rmSync(projectDir, { recursive: true, force: true })
+    })()
+    return cleanupTask
+  }
+  /** @type {Array<[NodeJS.Signals, () => void]>} */
+  const signalHandlers = []
+  for (const signal of /** @type {NodeJS.Signals[]} */ (['SIGINT', 'SIGTERM'])) {
+    const handler = () => {
+      console.error(`\nreceived ${signal}: stopping the emulator and removing the scratch project before exiting`)
+      const exitCode = signal === 'SIGINT' ? 130 : 143
+      // Keep listening while cleanup runs: a second signal must not kill the
+      // process with its emulator still booted. Both outcomes still exit with
+      // the signal's non-zero code, and cleanup is idempotent.
+      void cleanup().then(() => process.exit(exitCode), () => process.exit(exitCode))
+    }
+    signalHandlers.push([signal, handler])
+    process.on(signal, handler)
+  }
   try {
     if (started.ok) {
       const serial = started.value.serial
@@ -94,15 +123,15 @@ if (withEmulator) {
       })
     }
   } finally {
-    if (started.ok) {
-      const { stopEmulator } = await import('../lib/providers/avd.js')
-      await step('android_stop_emulator', () => stopEmulator(runtime, { serial: started.value.serial }))
-    }
-    rmSync(projectDir, { recursive: true, force: true })
+    for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler)
+    await cleanup()
   }
 }
 
-const ok = preflightResult.ok
+// `step` returns `{ok: true, value}` even when preflight's own verdict is
+// `{ok: false}`; the wrapper's flag only says the call did not throw. The
+// verdict is the value's `ok`, and the exit code must reflect it too.
+const ok = preflightResult.ok && preflightResult.value?.ok === true
 console.log(`\npreflight verdict: ${ok ? 'ready' : 'not ready'}`)
 console.log('Checks that need a physical device or an AVD stay red until one is running.')
-process.exit(failures === 0 ? 0 : 1)
+process.exit(failures === 0 && ok ? 0 : 1)
