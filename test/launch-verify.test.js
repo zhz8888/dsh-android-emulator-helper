@@ -119,3 +119,11 @@ test('a pidof fallback confirms a process on old devices where ps -A fails', asy
   assert.equal(report.processAlive, true)
   assert.ok((await harness.argv()).some((line) => line.includes('[pidof com.example.app]')))
 })
+
+test('a truncated ps name is confirmed through pidof instead of reported dead', async () => {
+  const app = 'com.example.averylongapplicationid'
+  const harness = await fakeLaunchAdb({ am: 'Status: ok\n', ps: 'u0_a1 123 com.example.aver\n', pidof: '1234\n' })
+  const report = await launch(harness.rt, { applicationId: app, activity: '.MainActivity', serial: USB_SERIAL })
+  assert.equal(report.processAlive, true)
+  assert.ok((await harness.argv()).some((line) => line.includes('[pidof ' + app + ']')))
+})

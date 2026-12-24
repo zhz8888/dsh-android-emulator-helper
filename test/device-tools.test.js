@@ -956,7 +956,7 @@ test('an explicit timeoutMs overrides the bootTimeoutSeconds setting', { timeout
   )
   const elapsed = Date.now() - started
   assert.ok(elapsed >= 100, `the call must honour the 100ms deadline (took ${elapsed}ms)`)
-  assert.ok(elapsed < 10_000, `the 100ms override must end the wait long before the 60s setting (took ${elapsed}ms)`)
+  assert.ok(elapsed < 1_500, `the 100ms override must be a hard bound, not a 10s probe later (took ${elapsed}ms)`)
 })
 
 test('a transport failure during a boot probe is rethrown, not reported as a wedged shell', { timeout: 30_000 }, async () => {
