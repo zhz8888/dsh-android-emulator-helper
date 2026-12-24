@@ -138,6 +138,31 @@ test('buildApp reports the SHA-256 of the APK it selected', async () => {
   assert.equal(report.apkPath !== undefined, true)
 })
 
+test('two concurrent builds of one project take turns instead of overlapping', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-buildlock-'))
+  await writeFile(path.join(root, 'settings.gradle.kts'), 'include(":app")\n', 'utf8')
+  await moduleDir(root, 'app', 'android { defaultConfig { applicationId = "com.example.app" } }\n', true)
+  const trace = path.join(root, 'build-trace.txt')
+  await writeFakeTool(
+    root,
+    'gradlew',
+    [
+      { append: [trace, 'start\n'] },
+      { sleep: 0.4 },
+      { append: [trace, 'end\n'] },
+      { exit: 0 },
+    ],
+    { launcher: 'bat' },
+  )
+
+  const rt = runtimeAt(root, path.join(root, 'data'))
+  const [first, second] = await Promise.all([buildApp(rt, {}), buildApp(rt, {})])
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  const lines = (await readFile(trace, 'utf8')).trim().split(/\r?\n/)
+  assert.deepEqual(lines, ['start', 'end', 'start', 'end'])
+})
+
 test('buildApp refuses a non-positive timeoutMs instead of killing Gradle at once', async () => {
   // The device tools reject a non-positive override, but the build path used to
   // pass it straight to setTimeout: `timeoutMs: 0` killed Gradle in milliseconds
