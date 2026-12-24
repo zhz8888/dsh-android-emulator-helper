@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { createRuntime } from '../lib/runtime.js'
 import { readSettings, systemImagePackage } from '../lib/settings.js'
 import { inside, insideForWrite } from '../lib/util/path.js'
@@ -32,6 +32,27 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 /** A logger that says nothing; the providers only ever warn through it. */
 const QUIET = { info() {}, warn() {}, error() {} }
+
+/**
+ * Throwaway trees created by this file's helpers.
+ *
+ * `toolchain()` used to leave two `mkdtemp` directories behind per call; a run
+ * of this suite leaked dozens into the system temp directory. They are removed
+ * after the file's tests finish, whether they passed or failed.
+ *
+ * @type {Set<string>}
+ */
+const temporaryTrees = new Set()
+
+/** @param {string} dir - a directory created by mkdtemp in this file. */
+function trackTree(dir) {
+  temporaryTrees.add(dir)
+  return dir
+}
+
+after(async () => {
+  await Promise.all([...temporaryTrees].map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)))
+})
 
 /** One `adb devices -l` line for a healthy USB-attached device. */
 const USB_DEVICE = 'R58M12ABCDE           device usb:336592896X product:oriole model:Pixel_6 device:oriole transport_id:2'
@@ -181,8 +202,8 @@ function adbBody({
  * @returns {Promise<{rt: object, paths: object}>} the runtime and its directories.
  */
 async function toolchain({ adb, emulator, avdmanager, config = {}, env = {} } = {}) {
-  const binDir = await mkdtemp(path.join(tmpdir(), 'aemh-bin-'))
-  const workDir = await mkdtemp(path.join(tmpdir(), 'aemh-work-'))
+  const binDir = trackTree(await mkdtemp(path.join(tmpdir(), 'aemh-bin-')))
+  const workDir = trackTree(await mkdtemp(path.join(tmpdir(), 'aemh-work-')))
   const paths = {
     workDir,
     binDir,

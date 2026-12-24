@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { decodePng, pixelAt } from './helpers/decode-png.mjs'
@@ -381,10 +381,21 @@ test('the screenshot manifest lists 1-8 images that exist inside the repo', () =
   assert.ok(list.length >= 1 && list.length <= 8, `expected 1-8 screenshots, saw ${list.length}`)
   for (const entry of list) {
     assert.equal(typeof entry, 'string', 'every screenshot entry must be a path')
-    assert.ok(!entry.startsWith('/'), `${entry} must be relative to screenshots.json`)
-    assert.ok(!entry.split('/').includes('..'), `${entry} must stay inside the plugin directory`)
+    assert.ok(entry.length > 0, 'a screenshot entry must not be empty')
+    // Containment is a resolved-path question, not a string prefix question:
+    // on Windows a backslash is a separator too, so "..\\outside.png" escaped
+    // the old check that only split on "/". Compare the resolved target with
+    // the repository root through path.relative and require a regular file.
+    assert.ok(!path.isAbsolute(entry) && !entry.startsWith('/') && !entry.startsWith('\\'), `${entry} must be relative to screenshots.json`)
+    const target = path.resolve(ROOT, entry)
+    const relative = path.relative(ROOT, target)
+    assert.ok(
+      relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative),
+      `${entry} must stay inside the plugin directory (resolves to ${target})`,
+    )
     assert.match(entry, /\.(png|jpe?g|webp)$/i, `${entry} must be an image`)
-    assert.ok(existsSync(path.join(ROOT, entry)), `${entry} is declared but missing`)
+    assert.ok(existsSync(target), `${entry} is declared but missing`)
+    assert.ok(statSync(target).isFile(), `${entry} must name a regular file`)
   }
 })
 
