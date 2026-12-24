@@ -86,6 +86,7 @@ async function argvWith(file, needle) {
  * @param {string} [options.screencapPrefix] - text the device prints before the PNG, as a multi-display device does.
  * @param {boolean} [options.screencapHangs] - whether `exec-out screencap -p` ignores termination instead of answering.
  * @param {boolean} [options.bootSilent] - whether `getprop sys.boot_completed` fails instead of answering, as a wedged shell does.
+ * @param {string} [options.bootError] - a stderr line for `getprop`, e.g. an adb transport error.
  * @returns {object[]} the fake's steps.
  */
 function adbBody({
@@ -100,6 +101,7 @@ function adbBody({
   screencapPrefix,
   screencapHangs = false,
   bootSilent = false,
+  bootError,
 }) {
   // A prefix models the chatter a multi-display device prints *before* the
   // image, so it implies an image unless the test explicitly opts out.
@@ -122,7 +124,12 @@ function adbBody({
     then: [
       {
         ifArgPrefix: [4, 'getprop'],
-        then: bootSilent ? [{ exit: 1 }] : [{ out: boot }, { exit: 0 }],
+        then:
+          bootError !== undefined
+            ? [{ err: bootError }, { exit: 1 }]
+            : bootSilent
+              ? [{ exit: 1 }]
+              : [{ out: boot }, { exit: 0 }],
       },
     ],
   })
@@ -915,12 +922,42 @@ test('bootTimeoutSeconds is seconds and the call override is milliseconds', () =
 test('an explicit timeoutMs overrides the bootTimeoutSeconds setting', { timeout: 30_000 }, async () => {
   const { rt } = await toolchain({
     adb: (p) => adbBody({ argvFile: p.argvFile, devices: [EMULATOR_DEVICE], boot: '0' }),
-    config: { bootTimeoutSeconds: { get: () => 5 } },
+    // The setting is deliberately far larger than the override: if timeoutMs
+    // were ignored (the old defect), this call would wait ~60s and the test
+    // would hit its own 30s timeout. A matching error message alone could not
+    // tell the two apart.
+    config: { bootTimeoutSeconds: { get: () => 60 } },
   })
+  const started = Date.now()
   await assert.rejects(
     () => ensureDevice(rt, { serial: 'emulator-5554', timeoutMs: 100 }),
     /Emulator boot deadline reached before emulator-5554 finished booting/,
   )
+  const elapsed = Date.now() - started
+  assert.ok(elapsed >= 100, `the call must honour the 100ms deadline (took ${elapsed}ms)`)
+  assert.ok(elapsed < 10_000, `the 100ms override must end the wait long before the 60s setting (took ${elapsed}ms)`)
+})
+
+test('a transport failure during a boot probe is rethrown, not reported as a wedged shell', { timeout: 30_000 }, async () => {
+  // adb's client exits non-zero when the device is offline. shellError records
+  // that exit code for every failure, so before the transport marker existed
+  // this looked like a device-side shell failure and the wait blamed a wedged
+  // shell at the boot deadline. The real reason must surface immediately.
+  const { rt } = await toolchain({
+    adb: (p) => adbBody({ argvFile: p.argvFile, devices: [EMULATOR_DEVICE], bootError: 'error: device offline' }),
+    config: { bootTimeoutSeconds: { get: () => 5 } },
+  })
+  const started = Date.now()
+  await assert.rejects(
+    () => ensureDevice(rt, { serial: 'emulator-5554', timeoutMs: 4_000 }),
+    (error) => {
+      assert.equal(error.transport, true)
+      assert.match(error.message, /device offline/)
+      assert.doesNotMatch(error.message, /Emulator boot deadline reached|not answering/)
+      return true
+    },
+  )
+  assert.ok(Date.now() - started < 3_000, 'the transport failure must not burn the boot deadline')
 })
 
 test('a wedged shell is reported as unresponsive, not as a slow boot', { timeout: 30_000 }, async () => {

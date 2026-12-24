@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -46,6 +46,26 @@ import {
  * A serial of `emulator-5554` matters here: it is what the UI providers are
  * given, and `pickDevice` rejects a serial that is absent from this list.
  */
+/**
+ * Throwaway trees created by `fakeAdb()` and `adbLessRuntime()`.
+ *
+ * Every harness used to leave three `mkdtemp` directories behind; the file
+ * removes all of them after its tests finish.
+ *
+ * @type {Set<string>}
+ */
+const temporaryTrees = new Set()
+
+/** @param {string} dir - a directory created by mkdtemp in this file. */
+function trackTree(dir) {
+  temporaryTrees.add(dir)
+  return dir
+}
+
+after(async () => {
+  await Promise.all([...temporaryTrees].map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)))
+})
+
 const READY_DEVICES = [
   'List of devices attached',
   'emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:1',
@@ -60,16 +80,6 @@ const READY_DEVICES = [
  * needs to know which app owns a node, or whether a container can scroll,
  * cannot get that from this record.
  */
-/**
- * How long a dump claims the device in the singleton emulation.
- *
- * The claim has to outlive the start-up jitter of a concurrent dump's fake
- * process, or the second dump would claim the device after the first one has
- * already checked its claim — and the emulation would never notice the two
- * dumps overlapping.
- */
-const DUMP_OVERLAP_WINDOW_S = 1
-
 const NODE_RECORD_KEYS = [
   'index',
   'text',
@@ -100,17 +110,18 @@ const NODE_RECORD_KEYS = [
  * The fake is rendered for the host by `helpers/fake-tool.mjs`: a shell script
  * on POSIX, a Node step script behind a `.cmd` launcher on Windows.
  *
- * @param {{screen?: string, devices?: string, devicesAfterStart?: string, emulatorSteps?: object[], uiAutomator?: boolean, singletonDump?: boolean, imeList?: string, defaultIme?: string}} [options]
+ * @param {{screen?: string, devices?: string, devicesAfterStart?: string, emulatorSteps?: object[], uiAutomator?: boolean, singletonDump?: boolean, imeList?: string, defaultIme?: string, imeRestoreFails?: boolean}} [options]
  *   - the XML the next dump should publish, the device transcripts, the steps
  *   of a fake `emulator` to install beside `adb`, whether the device
  *   reports a `uiautomator` binary to `android_ui_status` (defaults to yes),
- *   and whether the device-side dump behaves as the singleton it is.
- * @returns {Promise<{rt: object, stateDir: string, argv: () => Promise<string[]>, setScreen: (xml: string) => Promise<void>, failDump: (fails: boolean) => Promise<void>, errorDump: (fails: boolean) => Promise<void>, dumpOverlaps: () => Promise<string>, displaceDump: (displaced: boolean) => Promise<void>}>} the harness.
+ *   whether the device-side dump behaves as the singleton it is, and whether
+ *   restoring the original IME should fail.
+ * @returns {Promise<{rt: object, stateDir: string, argv: () => Promise<string[]>, setScreen: (xml: string) => Promise<void>, failDump: (fails: boolean) => Promise<void>, errorDump: (fails: boolean) => Promise<void>, dumpOverlaps: () => Promise<string>, displaceDump: (displaced: boolean) => Promise<void>, dumpReady: () => Promise<string[]>, releaseDumps: () => Promise<void>}>} the harness.
  */
 async function fakeAdb(options = {}) {
-  const binDir = await mkdtemp(path.join(tmpdir(), 'aemh-ui-bin-'))
-  const stateDir = await mkdtemp(path.join(tmpdir(), 'aemh-ui-state-'))
-  const dataDir = await mkdtemp(path.join(tmpdir(), 'aemh-ui-data-'))
+  const binDir = trackTree(await mkdtemp(path.join(tmpdir(), 'aemh-ui-bin-')))
+  const stateDir = trackTree(await mkdtemp(path.join(tmpdir(), 'aemh-ui-state-')))
+  const dataDir = trackTree(await mkdtemp(path.join(tmpdir(), 'aemh-ui-data-')))
   const state = (name) => path.join(stateDir, name)
   await writeFile(state('screen.xml'), options.screen ?? '', 'utf8')
   await writeFile(state('ime-list.txt'), options.imeList ?? '', 'utf8')
@@ -149,12 +160,14 @@ async function fakeAdb(options = {}) {
     window: state(`window-${serial}.xml`),
     lastDump: state(`last-dump-${serial}.txt`),
     owner: state(`dump-owner-${serial}`),
+    ready: state(`dump-ready-${serial}`),
   })
   // The state of a device the fake does not know about.
   const sharedState = {
     window: state('window.xml'),
     lastDump: state('last-dump.txt'),
     owner: state('dump-owner.txt'),
+    ready: state('dump-ready-shared'),
   }
   const devices = serials.map((serial) => ({ serial, files: deviceState(serial) }))
 
@@ -173,12 +186,16 @@ async function fakeAdb(options = {}) {
   // dump runs, a second one on the same device ends it, and the loser sees adb
   // exit 137 with no output at all. The fake models that with one owner file
   // per device — a dump claims the file, and a dump that finds its claim taken
-  // over is killed, exactly as the device kills it. The claim outlives the
-  // start-up jitter of a concurrent dump's process, so an overlapping dump is
-  // always noticed.
+  // over is killed, exactly as the device kills it.
+  //
+  // Instead of a fixed sleep window (which raced slow CI starts), a dump
+  // publishes an explicit ready marker and waits for the test-controlled
+  // release file. Tests therefore decide when a claim has been observed and
+  // when the dump may finish; there is no wall-clock overlap window.
   const singleton = (files) => [
     { write: [files.owner, '${DUMP_PATH}'] },
-    { sleep: DUMP_OVERLAP_WINDOW_S },
+    { write: [files.ready, '${DUMP_PATH}'] },
+    { waitForFile: state('dump-release'), timeoutMs: 20_000 },
     { ifContentEquals: [files.owner, '${DUMP_PATH}'], then: publish(files) },
     { append: [state('dump-overlaps'), '${DUMP_PATH}'] },
     { exit: 137 },
@@ -213,6 +230,9 @@ async function fakeAdb(options = {}) {
   ]
 
   const dumpSteps = [
+    // The adb client cannot reach the device: it exits 1 even though the
+    // device-side dump never ran. The provider must not blame the screen.
+    { ifFile: state('dump-transport'), then: [{ err: 'error: device offline' }, { exit: 1 }] },
     // A real dump prints the success line and exits 0 even when it wrote
     // nothing; that is what makes a failed dump look like an empty screen.
     { ifFile: state('dump-fails'), then: [{ out: 'UI hierchary dumped to: ${DUMP_PATH}' }, { exit: 0 }] },
@@ -312,6 +332,20 @@ async function fakeAdb(options = {}) {
             { exit: 0 },
           ],
         },
+        // A stateful IME: switching writes the new current method back, so the
+        // provider's restore check reads what it actually switched to.
+        ...(options.imeRestoreFails && (options.defaultIme ?? '').trim().length > 0
+          ? [
+              {
+                ifRest: { pattern: `ime set ${(options.defaultIme ?? '').trim()}*` },
+                then: [{ err: 'Error: input method not found' }, { exit: 1 }],
+              },
+            ]
+          : []),
+        {
+          ifRest: { pattern: 'ime set *', capture: 'SET_IME', strip: 'ime set ' },
+          then: [{ write: [state('default-ime.txt'), '${SET_IME}'] }, { exit: 0 }],
+        },
         { ifRest: { pattern: 'ime list -s' }, then: [{ cat: state('ime-list.txt') }, { exit: 0 }] },
         { ifRest: { pattern: 'settings get secure default_input_method' }, then: [{ cat: state('default-ime.txt') }, { exit: 0 }] },
         { ifRest: { pattern: 'input*' }, then: [{ append: [state('input.log'), '${REST}\n'] }, { exit: 0 }] },
@@ -371,6 +405,11 @@ async function fakeAdb(options = {}) {
       if (fails) await writeFile(path.join(stateDir, 'dump-errors'), '', 'utf8')
       else await rm(path.join(stateDir, 'dump-errors'), { force: true })
     },
+    /** Make `uiautomator dump` fail at the adb transport with device offline. */
+    transportDump: async (offline) => {
+      if (offline) await writeFile(path.join(stateDir, 'dump-transport'), '', 'utf8')
+      else await rm(path.join(stateDir, 'dump-transport'), { force: true })
+    },
     /** Make `uiautomator dump` wedge until the shell times out. */
     hangDump: async (hangs) => {
       if (hangs) await writeFile(path.join(stateDir, 'dump-hangs'), '', 'utf8')
@@ -403,7 +442,39 @@ async function fakeAdb(options = {}) {
       const text = await readFile(path.join(stateDir, 'dump-overlaps'), 'utf8').catch(() => '')
       return text.trim()
     },
+    /** The dump paths whose fake process has claimed its device and is waiting. */
+    dumpReady: async () => {
+      /** @type {string[]} */
+      const ready = []
+      for (const { files } of [...devices, { files: sharedState }]) {
+        const text = await readFile(files.ready, 'utf8').catch(() => '')
+        if (text.trim()) ready.push(text.trim())
+      }
+      return ready
+    },
+    /** Release every waiting fake dump. */
+    releaseDumps: async () => {
+      await writeFile(state('dump-release'), 'go', 'utf8')
+    },
   }
+}
+
+/**
+ * Poll until `probe` returns a truthy value.
+ *
+ * @template T
+ * @param {() => Promise<T|undefined|false>} probe - the condition to observe.
+ * @param {number} [timeoutMs] - how long to wait.
+ * @returns {Promise<T>} the truthy value.
+ */
+async function waitFor(probe, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const value = await probe()
+    if (value) return value
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('timed out waiting for the fake adb condition')
 }
 
 /**
@@ -423,7 +494,7 @@ async function fakeAdb(options = {}) {
  * @returns {Promise<object>} the runtime.
  */
 async function adbLessRuntime() {
-  const empty = await mkdtemp(path.join(tmpdir(), 'aemh-ui-noadb-'))
+  const empty = trackTree(await mkdtemp(path.join(tmpdir(), 'aemh-ui-noadb-')))
   return createRuntime({
     config: {
       dataDir: { get: () => path.join(empty, 'data') },
@@ -487,6 +558,8 @@ test('bounds parse into numbers with the centre precomputed', () => {
   const [element] = parseUiAutomator(node({ text: 'x', bounds: '[10,20][30,40]' }))
   assert.deepEqual(element.bounds, { left: 10, top: 20, right: 30, bottom: 40, centerX: 20, centerY: 30 })
   for (const value of Object.values(element.bounds)) assert.equal(typeof value, 'number')
+  const [negative] = parseUiAutomator(node({ text: 'x', bounds: '[-12,-4][30,40]' }))
+  assert.deepEqual(negative.bounds, { left: -12, top: -4, right: 30, bottom: 40, centerX: 9, centerY: 18 })
   const [zero] = parseUiAutomator(node({ text: 'x', bounds: '[5,5][5,5]' }))
   assert.equal(zero.bounds.centerX, 5)
   assert.equal(zero.bounds.centerY, 5)
@@ -495,8 +568,10 @@ test('bounds parse into numbers with the centre precomputed', () => {
 test('a node without usable bounds parses but exposes no coordinates', () => {
   const [missing] = parseUiAutomator(node({ text: 'x' }))
   assert.equal(missing.bounds, undefined)
-  const [malformed] = parseUiAutomator(node({ text: 'x', bounds: 'nonsense' }))
-  assert.equal(malformed.bounds, undefined)
+  for (const bounds of ['nonsense', 'prefix [1,2][3,4]', '[1,2][3,4] trailing', '[1,2][3,4][5,6]']) {
+    const [malformed] = parseUiAutomator(node({ text: 'x', bounds }))
+    assert.equal(malformed.bounds, undefined, bounds)
+  }
 })
 
 test('clickable and enabled are coerced, and enabled defaults to true', () => {
@@ -724,6 +799,23 @@ test('describe names a dump that reported an error on stdout while exiting 0', a
   })
 })
 
+test('describe rethrows an adb transport failure instead of reporting an empty screen', async () => {
+  // `adb shell` still exits non-zero, so without the transport marker this
+  // would look like a failed dump and be replaced with "UI Automator produced
+  // no dump". A device that is offline never ran the dump; the caller needs
+  // the real reason instead.
+  const harness = await fakeAdb({ screen: hierarchy(node({ text: 'ScreenOne', bounds: '[0,0][10,10]' })) })
+  await harness.transportDump(true)
+  await assert.rejects(
+    () => describe(harness.rt, { serial: 'emulator-5554', timeoutMs: 5_000 }),
+    (error) => {
+      assert.equal(error.transport, true)
+      assert.match(error.message, /device offline/)
+      assert.doesNotMatch(error.message, /UI Automator produced no dump/)
+      return true
+    },
+  )
+})
 // The wedged fake is a grandchild of the `.cmd` launcher. On Windows the timeout
 // now uses taskkill /T /F, so the whole tree is gone and the runner's pipe closes.
 test('a dump that wedges is reported as a dump failure, not an adb timeout', { timeout: 30_000 }, async () => {
@@ -743,6 +835,10 @@ test('a dump that wedges is reported as a dump failure, not an adb timeout', { t
   })
   // Bounded: the dump deadline plus the SIGTERM->SIGKILL grace and drain.
   assert.ok(Date.now() - started < 20_000, 'the wedged dump must be bounded by the timeout')
+  // A timed-out dump is not evidence that another dump displaced it; retrying
+  // would only burn the same deadline again.
+  const dumps = (await harness.argv()).filter((line) => line.includes('[uiautomator dump'))
+  assert.equal(dumps.length, 1, 'a dump that timed out must not be retried as a displaced dump')
 })
 
 test('a dump killed by a signal is reported as a dump failure, not as adb dying', { timeout: 30_000 }, async () => {
@@ -791,10 +887,24 @@ test('two concurrent describes of one device both succeed', async () => {
   // them every time — and the message blamed a mid-transition screen that was
   // perfectly fine.
   const harness = await fakeAdb({ screen: SCREEN, singletonDump: true })
-  const [first, second] = await Promise.all([
-    describe(harness.rt, { serial: 'emulator-5554' }),
-    describe(harness.rt, { serial: 'emulator-5554' }),
-  ])
+  const firstPromise = describe(harness.rt, { serial: 'emulator-5554' })
+  const secondPromise = describe(harness.rt, { serial: 'emulator-5554' })
+  let first
+  let second
+  try {
+    // The first fake dump publishes its ready marker and waits on the gate.
+    await waitFor(async () => (await harness.dumpReady()).length > 0)
+    // A lock-less implementation would start its second dump immediately while
+    // the first is still waiting. Give that concurrent start a bounded chance
+    // to appear, then require that it did not: only the holder of the
+    // per-serial lock may have a dump in flight.
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const started = (await harness.argv()).filter((line) => line.includes('[uiautomator dump')).length
+    assert.equal(started, 1, 'a second dump on the same device must wait for the first one to finish')
+  } finally {
+    await harness.releaseDumps()
+  }
+  ;[first, second] = await Promise.all([firstPromise, secondPromise])
   assert.equal(first.device.serial, 'emulator-5554')
   assert.equal(second.device.serial, 'emulator-5554')
   assert.equal(first.elements.length, 6)
@@ -827,10 +937,23 @@ test('describes of two different devices still run in parallel', async () => {
       '',
     ].join('\n'),
   })
-  const [first, second] = await Promise.all([
-    describe(harness.rt, { serial: 'emulator-5554' }),
-    describe(harness.rt, { serial: 'emulator-5556' }),
-  ])
+  const firstPromise = describe(harness.rt, { serial: 'emulator-5554' })
+  const secondPromise = describe(harness.rt, { serial: 'emulator-5556' })
+  let first
+  let second
+  try {
+    // Both fake dumps must reach their ready marker before either is released.
+    // A global lock would keep the second one from ever starting, so the wait
+    // for two markers is the explicit barrier that proves they ran in parallel.
+    const ready = await waitFor(async () => {
+      const paths = await harness.dumpReady()
+      return paths.length >= 2 ? paths : undefined
+    })
+    assert.equal(new Set(ready).size, 2, 'one waiting dump is expected per device')
+  } finally {
+    await harness.releaseDumps()
+  }
+  ;[first, second] = await Promise.all([firstPromise, secondPromise])
   assert.equal(first.device.serial, 'emulator-5554')
   assert.equal(second.device.serial, 'emulator-5556')
   assert.equal(first.elements.length, 6)
@@ -1039,6 +1162,14 @@ test('keyevent refuses an unknown key before the device is contacted', async () 
     () => keyevent(rt, { key: 'VOLUME_UP', serial: 'emulator-5554' }),
     /Unsupported Android key: VOLUME_UP/,
   )
+  // Inherited properties are not key codes: the map lookup must own the key.
+  for (const key of ['__proto__', 'toString', 'constructor', 'hasOwnProperty']) {
+    await assert.rejects(
+      () => keyevent(rt, { key, serial: 'emulator-5554' }),
+      /Unsupported Android key/,
+      key,
+    )
+  }
   // Same rule as `typeText`: the key is mapped to its keycode, and a name with
   // no keycode is refused, before any device is resolved or started.
   assert.deepEqual(await argv(), [], 'the device must not be contacted for a key that is refused')
@@ -1059,9 +1190,64 @@ test('type text uses ADBKeyBoard base64 broadcast for non-ASCII text and restore
   assert.equal(report.typed, true)
   assert.equal(report.length, 2)
   assert.equal(report.method, 'adbkeyboard')
+  assert.equal(report.warning, undefined)
+  // The whole sequence is ordered, not just present: list the IMEs, switch to
+  // ADBKeyBoard, broadcast the base64 payload, then restore the original IME.
+  const at = (needle) => sent.findIndex((line) => line.includes(needle))
+  const list = at('[ime list -s]')
+  const switched = at('[ime set com.android.adbkeyboard/.AdbIME]')
+  const broadcast = at('am broadcast -a ADB_INPUT_B64 --es msg 5Lit5paH')
+  const restored = at('[ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME]')
+  assert.ok(list >= 0 && switched > list, 'ADBKeyBoard must be selected after listing the IMEs')
+  assert.ok(broadcast > switched, 'the base64 broadcast must run after switching to ADBKeyBoard')
+  assert.ok(restored > broadcast, 'the previous IME must be restored after the broadcast')
+  assert.equal(sent.filter((line) => line.includes('[ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME]')).length, 1)
+})
+
+test('type text reports a warning when restoring the previous IME fails', async () => {
+  const previous = 'com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME'
+  const { rt, argv } = await fakeAdb({
+    screen: SCREEN,
+    imeList: 'com.android.adbkeyboard/.AdbIME\n',
+    defaultIme: `${previous}\n`,
+    imeRestoreFails: true,
+  })
+  const report = await typeText(rt, { text: '中文', serial: 'emulator-5554' })
+  assert.equal(report.typed, true)
+  assert.match(String(report.warning), /could not restore the previous input method/)
+  const sent = await argv()
   assert.ok(sent.some((line) => line.includes('am broadcast -a ADB_INPUT_B64 --es msg 5Lit5paH')))
-  assert.ok(sent.some((line) => line.includes('[ime set com.android.adbkeyboard/.AdbIME]')))
-  assert.ok(sent.some((line) => line.includes('[ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME]')))
+  // The restore was attempted after the text was sent, and its failure did not
+  // discard the successful typing result.
+  assert.ok(sent.findIndex((line) => line.includes(`[ime set ${previous}]`)) > sent.findIndex((line) => line.includes('am broadcast -a ADB_INPUT_B64')))
+})
+
+test('two non-ASCII type calls on one device serialize their IME critical sections', async () => {
+  const previous = 'com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME'
+  const { rt, argv } = await fakeAdb({
+    screen: SCREEN,
+    imeList: 'com.android.adbkeyboard/.AdbIME\n',
+    defaultIme: `${previous}\n`,
+  })
+  const [first, second] = await Promise.all([
+    typeText(rt, { text: '中文', serial: 'emulator-5554' }),
+    typeText(rt, { text: '第二', serial: 'emulator-5554' }),
+  ])
+  assert.equal(first.typed, true)
+  assert.equal(second.typed, true)
+  const sent = await argv()
+  const positions = (needle) => sent.map((line, index) => (line.includes(needle) ? index : -1)).filter((index) => index >= 0)
+  const lists = positions('[ime list -s]')
+  const broadcasts = positions('am broadcast -a ADB_INPUT_B64')
+  const restores = positions(`[ime set ${previous}]`)
+  assert.equal(lists.length, 2)
+  assert.equal(broadcasts.length, 2)
+  assert.equal(restores.length, 2)
+  // No command of the second call may start before the first call restored the
+  // user's IME; otherwise the two calls restore over each other and drop text.
+  assert.ok(lists[0] < broadcasts[0] && broadcasts[0] < restores[0], 'first call runs list -> broadcast -> restore')
+  assert.ok(restores[0] < lists[1], 'the second call must not start before the first has restored the IME')
+  assert.ok(lists[1] < broadcasts[1] && broadcasts[1] < restores[1], 'second call runs list -> broadcast -> restore')
 })
 
 test('keyevent sends the mapped keycode and refuses anything else', async () => {

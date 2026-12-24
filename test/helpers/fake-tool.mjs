@@ -66,6 +66,8 @@ import path from 'node:path'
  * @property {string} [ifFile] - branch when that file exists.
  * @property {[string, string]} [ifContentEquals] - branch when that file's contents equal the value.
  * @property {number} [sleep] - sleep for that many seconds.
+ * @property {string} [waitForFile] - poll until this file exists, then continue.
+ * @property {number} [timeoutMs] - how long waitForFile waits before exiting 1 (default 15000).
  * @property {boolean} [hang] - ignore termination and sleep forever.
  * @property {string} [pidTo] - write this process's id to that file.
  * @property {number} [exit] - exit with that code.
@@ -312,6 +314,15 @@ function renderShellSteps(steps) {
     if (step.sleep !== undefined) {
       out.push(`sleep ${step.sleep}`)
     }
+    if (step.waitForFile !== undefined) {
+      const timeout = step.timeoutMs ?? 15_000
+      const loops = Math.max(1, Math.ceil(timeout / 100))
+      out.push(
+        'i=0',
+        `while [ ! -f ${shQuote(step.waitForFile)} ] && [ "$i" -lt ${loops} ]; do sleep 0.1; i=$((i+1)); done`,
+        `if [ ! -f ${shQuote(step.waitForFile)} ]; then exit 1; fi`,
+      )
+    }
     if (step.hang === true) {
       out.push('trap "" TERM', 'while true; do sleep 0.2; done')
     }
@@ -497,6 +508,16 @@ function renderNodeSteps(steps, depth) {
     }
     if (step.sleep !== undefined) {
       out.push(`${indent}await new Promise((resolve) => setTimeout(resolve, ${step.sleep * 1000}))`)
+    }
+    if (step.waitForFile !== undefined) {
+      const timeout = step.timeoutMs ?? 15_000
+      out.push(
+        `${indent}{`,
+        `${indent}  const deadline = Date.now() + ${timeout}`,
+        `${indent}  while (!existsSync(${JSON.stringify(step.waitForFile)}) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))`,
+        `${indent}  if (!existsSync(${JSON.stringify(step.waitForFile)})) return 1`,
+        `${indent}}`,
+      )
     }
     if (step.hang === true) {
       out.push(`${indent}setInterval(() => {}, 1000)`, `${indent}await new Promise(() => {})`)

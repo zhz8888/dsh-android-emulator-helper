@@ -279,6 +279,13 @@ test('an adb failure during the boot wait is carried into the timeout error', { 
         return true
       },
     )
+    // Read the pid the fake recorded and observe it gone BEFORE the finally
+    // block runs: the finally is only a safety net for a failed assertion, not
+    // the cleanup being tested. The old test killed the process itself in
+    // finally, so a provider that left the emulator running still passed.
+    const pid = await readPid(pidFile)
+    assert.ok(pid > 0, 'the fake emulator must report its pid')
+    assert.equal(await waitForGone(pid, 10_000), true, 'the provider itself must terminate the started emulator')
   } finally {
     await killRecordedPid(pidFile)
   }
@@ -329,6 +336,9 @@ test('a failing boot probe during the wait is carried into the timeout error', {
         return true
       },
     )
+    const pid = await readPid(pidFile)
+    assert.ok(pid > 0, 'the fake emulator must report its pid')
+    assert.equal(await waitForGone(pid, 10_000), true, 'the provider itself must terminate the started emulator')
   } finally {
     await killRecordedPid(pidFile)
   }
