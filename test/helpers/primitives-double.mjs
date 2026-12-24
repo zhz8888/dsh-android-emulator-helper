@@ -62,6 +62,7 @@ export class SettingsFormModel {
     this.listeners = new Set()
     this.saving = false
     this.failed = false
+    this.baseline = undefined
     this.unsubscribe = scope.subscribe(() => this.publish())
   }
 
@@ -135,7 +136,11 @@ export class SettingsFormModel {
 
   /** Stage one draft. */
   stage(field, draft) {
+    // The real model records the snapshot it was editing against the first
+    // time a draft is staged; that revision is the save's concurrency token.
+    this.baseline ??= this.scope.getSnapshot()
     this.staged.set(field, draft)
+    this.failed = false
     this.publish()
   }
 
@@ -151,41 +156,62 @@ export class SettingsFormModel {
       discard: () => {
         if (this.staged.size === 0 && !this.failed) return
         this.staged.clear()
+        this.baseline = undefined
         this.failed = false
         this.publish()
       },
     }
   }
 
-  /** Every staged edit a save would write. */
+  /** Every staged edit a save would write, mirroring the shipped plan(). */
   plan() {
     const plan = []
     for (const [field, draft] of this.staged) {
+      const secret = this.secretSpecs.get(field)
+      if (secret !== undefined) {
+        const value = draft.text.trim()
+        if (value !== '') plan.push({ field, run: () => secret.write(value) })
+        continue
+      }
       const spec = this.specs.get(field)
+      if (spec === undefined) throw new Error(`plugin card has no field ${field}`)
+      // Clearing a field the user layer does not carry is already the served
+      // state: the real model emits no op for it rather than an unset of
+      // nothing.
       if (draft.clear) {
-        plan.push({ op: { op: 'unset', path: [field] } })
+        if (this.stored(field)) plan.push({ field, op: { op: 'unset', path: [field] } })
         continue
       }
+      // A draft whose text is exactly the formatted served value is not an
+      // edit. Parsed equality is not enough: " 35" differs in text and stays.
+      if (draft.text === spec.format(this.sectionValue(field))) continue
       const write = spec.parse(draft.text)
-      if (write === undefined) {
-        plan.push({})
-        continue
-      }
-      plan.push(write.kind === 'clear' ? { op: { op: 'unset', path: [field] } } : { op: { op: 'set', path: [field], value: write.value } })
+      if (write === undefined) plan.push({ field })
+      else if (write.kind === 'clear') plan.push({ field, op: { op: 'unset', path: [field] } })
+      else plan.push({ field, op: { op: 'set', path: [field], value: write.value } })
     }
     return plan
   }
 
-  /** Write every staged edit through the shared config form. */
+  /** Write every staged edit through the shared config form, mirroring save(). */
   async save() {
     const plan = this.plan()
-    if (!plan.length || this.saving || !this.scope.getSnapshot().writable || plan.some((entry) => entry.op === undefined)) return
+    if (!plan.length || this.saving || !this.scope.getSnapshot().writable || plan.some((item) => item.run === undefined && item.op === undefined)) return
     this.saving = true
     this.failed = false
     this.publish()
     try {
-      const landed = await this.scope.mutate(plan.map((entry) => entry.op))
-      if (landed) this.staged.clear()
+      const ops = plan.flatMap((item) => (item.op === undefined ? [] : [item.op]))
+      let landed = !ops.length || (await this.scope.mutate(ops, this.baseline?.revision))
+      if (!landed) {
+        this.failed = true
+        return
+      }
+      for (const item of plan) if (item.run) landed = (await item.run()) && landed
+      if (landed) {
+        this.staged.clear()
+        this.baseline = undefined
+      }
       this.failed = !landed
     } catch {
       this.failed = true

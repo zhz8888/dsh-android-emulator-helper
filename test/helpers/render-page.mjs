@@ -94,6 +94,8 @@ function fakeConfigForm(options = {}) {
     writable: options.writable ?? true,
     mode: 'host',
   })
+  /** Every mutate call, so a test can assert the baseline revision was sent. */
+  const mutations = []
   return {
     getSnapshot: store.getSnapshot,
     subscribe: store.subscribe,
@@ -104,7 +106,14 @@ function fakeConfigForm(options = {}) {
     },
     set: async () => true,
     unset: async () => true,
-    mutate: async () => true,
+    mutations,
+    mutate: async (ops, revision) => {
+      mutations.push({ ops, revision })
+      // The real host rejects a write based on a stale snapshot; keep the same
+      // contract here so a missing revision cannot silently pass the render
+      // harness.
+      return revision === undefined || revision === store.getSnapshot().revision
+    },
   }
 }
 

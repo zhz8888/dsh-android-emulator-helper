@@ -256,7 +256,7 @@ export function checkSettingsSlotLiterals(source) {
  *
  * @param {Record<string, any>} exported - the bundle's exports.
  * @param {boolean} enabled - the value the host resolves for the switch.
- * @returns {{apply: () => void, injected: string[], live: () => Array<{entry: Record<string, any>, component: unknown, disposed: boolean}>, publish: (next: boolean) => void}} the mount.
+ * @returns {{apply: () => void, dispose: () => void, injected: string[], live: () => Array<{entry: Record<string, any>, component: unknown, disposed: boolean}>, liveInjections: () => Array<{name: string, disposed: boolean}>, localeRegistrations: Array<{namespace: string, disposed: boolean}>, listenerCount: () => number, styleCount: () => number, served: () => {active: boolean, disposed: boolean}, publish: (next: boolean) => void}} the mount.
  */
 function mountClientHalf(exported, enabled) {
   const surface = exported?.SETTINGS_SURFACE ?? {}
@@ -275,16 +275,70 @@ function mountClientHalf(exported, enabled) {
   const registrations = []
   /** @type {string[]} */
   const injected = []
+  /** @type {Array<{name: string, disposed: boolean}>} */
+  const liveInjections = []
+  /** @type {Array<{namespace: string, disposed: boolean}>} */
+  const localeRegistrations = []
+  /** @type {Array<() => void>} */
+  const effects = []
+  let servedActive = false
+  let servedDisposed = false
+  // A minimal DOM so the CSS effect is observable. In plain Node the bundle
+  // takes its `typeof document === "undefined"` early return, which would let a
+  // style tag leak on unload without this gate noticing.
+  const styles = []
+  const fakeDocument = {
+    querySelector: (selector) => {
+      const match = /^style\[data-plugin-css=(.*)\]$/.exec(String(selector))
+      if (!match) return null
+      let wanted
+      try {
+        wanted = JSON.parse(match[1] ?? '')
+      } catch {
+        return null
+      }
+      return styles.find((tag) => tag.dataset.pluginCss === wanted) ?? null
+    },
+    createElement: (name) => {
+      const tag = {
+        name,
+        dataset: /** @type {Record<string, string>} */ ({}),
+        textContent: '',
+        remove: () => {
+          const index = styles.indexOf(tag)
+          if (index >= 0) styles.splice(index, 1)
+        },
+      }
+      return tag
+    },
+    head: {
+      appendChild: (tag) => {
+        styles.push(tag)
+        return tag
+      },
+    },
+  }
   const host = {
     configForms: {
       get: () => scope,
       whileServed: (namespaces, register) => {
         const disposer = register(new Set(namespaces))
-        return typeof disposer === 'function' ? disposer : () => {}
+        servedActive = true
+        return () => {
+          servedActive = false
+          servedDisposed = true
+          if (typeof disposer === 'function') disposer()
+        }
       },
     },
     locale: {
-      register: () => () => {},
+      register: (namespace) => {
+        const record = { namespace: String(namespace), disposed: false }
+        localeRegistrations.push(record)
+        return () => {
+          record.disposed = true
+        }
+      },
       // The label thunk must return a dictionary KEY, not the text it resolves
       // to, so this binding answers the key itself and never reads the bundle's
       // dictionary. Reading it would make the check order-dependent: the locale
@@ -295,7 +349,13 @@ function mountClientHalf(exported, enabled) {
     slots: {
       inject: (name, callback) => {
         injected.push(name)
-        return callback()
+        const dispose = callback()
+        const record = { name: String(name), disposed: false }
+        liveInjections.push(record)
+        return () => {
+          record.disposed = true
+          if (typeof dispose === 'function') dispose()
+        }
       },
       register: (entry, component) => {
         const record = { entry, component, disposed: false }
@@ -306,17 +366,44 @@ function mountClientHalf(exported, enabled) {
       },
     },
     effect: (callback) => {
+      // Cordis keeps every disposer returned by ctx.effect(callback) and calls
+      // it on unload. The previous fake dropped it on the floor, so nothing
+      // here ever exercised what the plugin does when it is unloaded.
       const disposer = callback()
-      return () => {
+      let active = true
+      const dispose = () => {
+        if (!active) return
+        active = false
         if (typeof disposer === 'function') disposer()
       }
+      effects.push(dispose)
+      return dispose
     },
     logger: { warn: () => {}, error: () => {} },
   }
   return {
-    apply: () => exported.apply(host),
+    apply: () => {
+      const realm = /** @type {{document?: unknown}} */ (globalThis)
+      const hadDocument = Object.hasOwn(realm, 'document')
+      const previousDocument = realm.document
+      realm.document = fakeDocument
+      try {
+        return exported.apply(host)
+      } finally {
+        if (hadDocument) realm.document = previousDocument
+        else delete realm.document
+      }
+    },
+    dispose: () => {
+      for (const dispose of [...effects].reverse()) dispose()
+    },
     injected,
     live: () => registrations.filter((record) => !record.disposed),
+    liveInjections: () => liveInjections.filter((record) => !record.disposed),
+    localeRegistrations,
+    listenerCount: () => listeners.size,
+    styleCount: () => styles.length,
+    served: () => ({ active: servedActive, disposed: servedDisposed }),
     publish: (next) => {
       section[field] = next
       for (const listener of [...listeners]) listener()
@@ -477,6 +564,39 @@ export function checkSettingsSectionGated(exported, localeSettings = { en: {}, z
   if (after.includes(surface.section) || after.includes(surface.icon)) {
     problems.push('saving the switch off must dispose both Settings entries without a reload')
   }
+  // Unload the whole plugin, as the host does when the entry is disabled or
+  // the profile reloads. Every effect disposer the bundle returned has to run:
+  // the row page and both Settings registrations disappear, the dictionary
+  // registration is withdrawn, the controller unsubscribes from the config
+  // form, and the injected style element is removed.
+  on.dispose()
+  const leftoverNames = on.live().map((record) => record.entry.name)
+  if (leftoverNames.length > 0) {
+    problems.push(`unloading the bundle must dispose every slot registration; left registered: [${leftoverNames.join(', ')}]`)
+  }
+  const leftoverInjections = on.liveInjections().map((record) => record.name)
+  if (leftoverInjections.length > 0) {
+    problems.push(`unloading the bundle must dispose every slot injection; left active: [${leftoverInjections.join(', ')}]`)
+  }
+  if (on.localeRegistrations.length === 0) {
+    problems.push('the bundle must register its dictionaries with the locale service')
+  } else {
+    const liveLocales = on.localeRegistrations.filter((record) => !record.disposed).map((record) => record.namespace)
+    if (liveLocales.length > 0) {
+      problems.push(`unloading the bundle must unregister its locale dictionaries; left registered: [${liveLocales.join(', ')}]`)
+    }
+  }
+  if (on.listenerCount() !== 0) {
+    problems.push(`unloading the bundle must dispose the settings controller and drop its config-form subscriptions; ${on.listenerCount()} listener(s) remain`)
+  }
+  if (on.styleCount() !== 0) {
+    problems.push(`unloading the bundle must remove the injected stylesheet; ${on.styleCount()} style element(s) remain`)
+  }
+  const served = on.served()
+  if (served.active || !served.disposed) {
+    problems.push('unloading the bundle must end the configForms.whileServed registration')
+  }
+  off.dispose()
   return problems
 }
 

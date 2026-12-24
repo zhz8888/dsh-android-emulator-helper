@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LOCALE_GLOBAL } from '../../lib/index.js'
+import * as primitivesDouble from './primitives-double.mjs'
 
 /**
  * Load the browser bundle exactly the way the DSH web shell does.
@@ -106,7 +107,13 @@ export function loadBundle(options = {}) {
         STATIC_MODULES.includes(specifier),
         `client bundle required "${specifier}", which is not in the shell's static module table`,
       )
+      // The shared primitives package is the one module whose behaviour the
+      // gate itself observes: a real SettingsFormModel is what subscribes to
+      // the config-form scope and what disposal has to unsubscribe. The stub
+      // cannot construct it, so the gate would otherwise inspect an empty face.
+      // The double keeps that subscription real without a browser.
       return stubModule({
+        ...(specifier === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesDouble : {}),
         useId: () => 'id',
         useRef: (value) => ({ current: value }),
         useCallback: (fn) => fn,

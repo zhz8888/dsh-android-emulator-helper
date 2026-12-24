@@ -309,6 +309,33 @@ test('G-3: the shipped client gates the Settings entry on its switch', () => {
   assert.deepEqual(gate.checkSettingsSectionGated(CLIENT_BUNDLE, LOCALE_SETTINGS), [])
 })
 
+test('G-3: a leaked config-form subscription after unload is reported', () => {
+  // The unload assertion must observe a real subscription: the gate mounts the
+  // bundle with a constructible SettingsFormModel double, so the controller
+  // subscribes to the fake scope. Make only its unsubscribe a no-op; the gate
+  // must notice the listener that disposal left behind.
+  const leaky = {
+    ...CLIENT_BUNDLE,
+    apply: (ctx) => {
+      const get = ctx.configForms.get
+      ctx.configForms.get = (namespace) => {
+        const scope = get(namespace)
+        return {
+          ...scope,
+          subscribe: (listener) => {
+            scope.subscribe(listener)
+            return () => {}
+          },
+        }
+      }
+      return CLIENT_BUNDLE.apply(ctx)
+    },
+  }
+  const failures = gate.checkSettingsSectionGated(leaky, LOCALE_SETTINGS)
+  assert.ok(failures.length > 0, 'a surviving config-form subscription must be reported')
+  assert.match(failures.join('\n'), /settings controller|listener\(s\) remain/)
+})
+
 test('G-3: a client that registers nothing at all is reported', () => {
   // The check must observe behaviour, not only the exported surface: a client
   // that stopped registering its page would still export a correct surface.
@@ -453,6 +480,10 @@ function copyGateTree(directory) {
     cpSync(path.join(REPO, entry), path.join(copy, entry), { recursive: true })
   }
   cpSync(path.join(REPO, 'test', 'helpers', 'load-bundle.mjs'), path.join(copy, 'test', 'helpers', 'load-bundle.mjs'))
+  cpSync(
+    path.join(REPO, 'test', 'helpers', 'primitives-double.mjs'),
+    path.join(copy, 'test', 'helpers', 'primitives-double.mjs'),
+  )
   cpSync(path.join(REPO, 'scripts', 'check-bundle.mjs'), path.join(copy, 'scripts', 'check-bundle.mjs'))
   // A Windows junction needs no SeCreateSymbolicLinkPrivilege, which a stock
   // host does not grant; POSIX gets a plain directory symlink.
