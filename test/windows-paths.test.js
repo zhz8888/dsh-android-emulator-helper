@@ -153,12 +153,9 @@ test('the SDK a project records in local.properties is a candidate', async (t) =
 // ---------------------------------------------------------------------------
 
 /**
- * Write one `android.sdk.path.xml` below a scratch `%APPDATA%`, as Studio does.
- *
- * The wrapper is the real file's: the option lives under a component named
- * `AndroidSdkPathStore`, and the path is the option's `value`. The option line
- * is a parameter because the interesting cases are the ones where it does not
- * name a usable SDK.
+ * Write one `android.sdk.path.xml` below a scratch `%APPDATA%`, with the option
+ * under `AndroidSdkPathStore` and its path in `value`; the option line is a
+ * parameter because the interesting cases name an unusable SDK.
  *
  * @param {string} appData - the scratch `%APPDATA%` directory.
  * @param {string} version - the IDE directory name, e.g. `AndroidStudio2025.1.3`.
@@ -239,14 +236,21 @@ test('a configured SDK path is used verbatim, even when it does not exist', asyn
 })
 
 test('a tilde in the SDK path is expanded', async (t) => {
+  // The setting is what carries the tilde: the page's own placeholder for a
+  // directory is `~/.dsh/android-emulator-helper`, so a user who types the
+  // suggested value literally must not get a directory named `~` created
+  // inside their project. A runtime that only sets HOME exercises nothing —
+  // the default candidates are built from `os.homedir()` and never contain a
+  // tilde at all.
   const dir = await scratch(t)
   const home = path.join(dir, 'home')
   await mkdir(home, { recursive: true })
-  const rt = runtime({ cwd: dir, env: { HOME: home, USERPROFILE: home } })
+  const rt = runtime({ cwd: dir, env: { HOME: home, USERPROFILE: home }, settings: { sdkPath: '~/Android/Sdk' } })
   const roots = await sdkRoots(rt)
+  assert.equal(roots[0], path.join(home, 'Android', 'Sdk'))
   assert.ok(
-    roots.some((item) => item.startsWith(home) && !item.includes('~')),
-    `expected an expanded home in ${roots.join(', ')}`,
+    roots.every((item) => !item.includes('~')),
+    `expected no unexpanded tilde in ${roots.join(', ')}`,
   )
 })
 

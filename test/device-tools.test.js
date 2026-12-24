@@ -14,17 +14,10 @@ import { writeFakeTool } from './helpers/fake-tool.mjs'
 import { preflightOk } from '../lib/providers/preflight.js'
 
 /**
- * Device-facing tool behaviour, pinned without a device.
- *
- * Everything asserted here was first observed by driving the real `android_*`
- * tools against a live Pixel_10 emulator (`emulator-5554`, API 37), then
- * reduced to a hermetic test so the contract survives on a machine with no SDK
- * and no emulator. A fake `adb`, `emulator` and `avdmanager` on `PATH` drive the
- * real providers — the technique `emulator-start.test.js` already uses.
- *
- * Three groups are worth calling out because they encode live defects:
- * the preflight verdict, the AVD fallback in `pickAvd`, and the treatment of a
- * newly started emulator that never leaves the `unauthorized` state.
+ * Pin device-facing tool behaviour without a device: fake `adb`, `emulator` and
+ * `avdmanager` on `PATH` drive the real providers. The cases were first observed
+ * against a live emulator, then made hermetic; the preflight verdict, the `pickAvd`
+ * fallback and a stuck `unauthorized` boot encode live defects.
  */
 
 /** The eight PNG signature bytes, as `xxd` showed them for a real capture. */
@@ -61,11 +54,8 @@ const USB_DEVICE = 'R58M12ABCDE           device usb:336592896X product:oriole m
 const EMULATOR_DEVICE = 'emulator-5554          device product:sdk model:sdk device:emu transport_id:1'
 
 /**
- * Read the argv records a fake wrote.
- *
- * Each invocation is one line of `|`-separated arguments with a trailing
- * separator, which is what the `record` step of `helpers/fake-tool.mjs`
- * produces on both platforms.
+ * Read the argv records a fake wrote: one line of `|`-joined arguments per
+ * invocation, the form the `record` step produces on both platforms.
  *
  * @param {string} file - absolute record path.
  * @returns {Promise<string[][]>} one argv per invocation.
@@ -89,11 +79,9 @@ async function argvWith(file, needle) {
 }
 
 /**
- * Build the steps of a fake `adb`.
- *
- * The steps are rendered for the host by `helpers/fake-tool.mjs` — a shell
- * script on POSIX, a Node step script behind a `.cmd` launcher on Windows —
- * so the same fake drives the real providers on both.
+ * Build the steps of a fake `adb`, rendered for the host by `helpers/fake-tool.mjs`
+ * (a POSIX shell script, or a Node step script behind a `.cmd` on Windows) so the
+ * same fake drives the real providers on both platforms.
  *
  * @param {object} options - what the fake answers.
  * @param {string} options.argvFile - where to record invocations.
@@ -191,12 +179,9 @@ function adbBody({
 }
 
 /**
- * Build a runtime whose PATH resolves the SDK tools to fakes, in a throwaway tree.
- *
- * `cwd` is a temp directory rather than the session workspace, so the path
- * tests exercise resolution without writing into the repository. Each fake is
- * declared as a function of this run's paths, so a body can reference the argv
- * record, the spawn marker and the like without string surgery afterwards.
+ * Build a runtime whose `PATH` resolves the SDK tools to fakes, in a throwaway
+ * tree: `cwd` is a temp directory so path tests never write into the repository,
+ * and each fake is a function of this run's paths.
  *
  * @param {{adb?: Function|object[], emulator?: Function|object[], avdmanager?: Function|object[], config?: object, env?: object}} [options] - fakes and overrides.
  * @returns {Promise<{rt: object, paths: object}>} the runtime and its directories.
@@ -736,7 +721,9 @@ test('an escaping screenshot path is refused before the capture runs', async () 
     false,
     'no capture may run for a refused path',
   )
-  assert.deepEqual(invocations, [], 'no device query may run before the path is validated')
+  // The path is resolved before the device is, so not even the device list is
+  // read: a refusal must not be able to start an emulator on the way.
+  assert.deepEqual(invocations, [], 'a refused path must not reach adb at all')
 })
 
 // ---------------------------------------------------------------------------
@@ -744,9 +731,16 @@ test('an escaping screenshot path is refused before the capture runs', async () 
 // ---------------------------------------------------------------------------
 
 test('start_emulator never reuses an existing target by serial', async () => {
-  const { rt, paths } = await toolchain({ adb: [{ exit: 0 }], emulator: [{ exit: 0 }] })
+  // Both fakes record, so the empty-argv assertion below can actually fail: a
+  // fake without a `record` step never creates the file, and `argvs()` then
+  // answers `[]` no matter what the tool spawned.
+  const { rt, paths } = await toolchain({
+    adb: (p) => [{ record: p.argvFile }, { exit: 0 }],
+    emulator: (p) => [{ record: p.spawnArgv }, { exit: 0 }],
+  })
   await assert.rejects(() => startEmulator(rt, { serial: 'emulator-5554' }), /always starts a new emulator/)
   assert.deepEqual(await argvs(paths.argvFile), [], 'the refusal happens before any tool is spawned')
+  assert.deepEqual(await argvs(paths.spawnArgv), [], 'the refusal happens before any tool is spawned')
 })
 
 test('stop_emulator kills through the adb console and reports an unreachable one', async () => {
@@ -924,9 +918,14 @@ test('an AVD name is trimmed before it is matched and passed to -avd', async () 
 })
 
 test('a blank AVD name is refused before an emulator is spawned', async () => {
+  // The fake records its spawn, so the assertion below is not vacuous.
   const { rt, paths } = await toolchain({
     adb: ADB_EMPTY,
-    emulator: EMULATOR_LISTS('Pixel_10'),
+    emulator: (p) => [
+      { ifSub: '-list-avds', then: [{ out: 'Pixel_10' }, { exit: 0 }] },
+      { record: p.spawnArgv },
+      { exit: 1 },
+    ],
   })
   await assert.rejects(() => startEmulator(rt, { avd: '   ' }), /Invalid Android AVD name/)
   assert.deepEqual(await argvs(paths.spawnArgv), [], 'no emulator may be spawned for a blank name')
@@ -1086,6 +1085,39 @@ test('create_avd answers avdmanager down the "no" path and surfaces its refusal'
     /Package path is not valid/,
   )
   assert.equal(await readFile(paths.stdinFile, 'utf8'), 'no\n')
+})
+
+test('create_avd names the installed images instead of forwarding avdmanager', async () => {
+  // Observed live on this machine: the settings' default image
+  // (`system-images;android-35;default;arm64-v8a`) is not installed, and the
+  // real avdmanager answered "Package path is not valid. Valid system image
+  // paths are: … null" — a message that names no way forward and ends in a
+  // stray "null". The SDK tree already says which images exist, so the refusal
+  // names the requested image, the installed ones and the setting that picks
+  // one, and avdmanager is never spawned.
+  const { rt, paths } = await toolchain({ avdmanager: (p) => [{ record: p.argvFile }] })
+  const sdk = path.join(rt.cwd, 'sdk')
+  await mkdir(path.join(sdk, 'system-images', 'android-37.2', 'google_apis_playstore_ps16k', 'arm64-v8a'), {
+    recursive: true,
+  })
+  // The runtime carries no `config` of its own — it is the projection, not the
+  // entry — so the pinned runtime is built from the same live references the
+  // fixture used, with only `sdkPath` replaced. Spreading `rt.config` was a
+  // no-op that silently dropped `dataDir` and pointed the runtime at the
+  // developer's real ~/.dsh data root.
+  const pinned = createRuntime({
+    config: {
+      dataDir: { get: () => path.join(rt.cwd, 'data') },
+      sdkPath: { get: () => sdk },
+    },
+    env: rt.env,
+    cwd: rt.cwd,
+  })
+  await assert.rejects(
+    () => createAvd(pinned, { name: 'probe_avd', packageId: 'system-images;android-35;default;arm64-v8a' }),
+    /System image "system-images;android-35;default;arm64-v8a" is not installed\. Installed system images: system-images;android-37\.2;google_apis_playstore_ps16k;arm64-v8a/,
+  )
+  assert.deepEqual(await argvs(paths.argvFile), [])
 })
 
 test('create_avd refuses an invalid AVD name before spawning avdmanager', async () => {

@@ -100,14 +100,14 @@ The settings namespace equals the profile patch row id equals `android-emulator-
 | Group | Field | Kind | Default | Legacy env fallback |
 |---|---|---|---|---|
 | SDK and toolchain | `sdkPath` | text | empty (auto-detect) | `ANDROID_PLUGIN_SDK_PATH` |
-| | `jdkMajor` | text, suggestions from this machine | `17` | `ANDROID_PLUGIN_JDK_MAJOR` |
-| | `buildToolsVersion` | text, suggestions | `35.0.0` | `ANDROID_PLUGIN_BUILD_TOOLS_VERSION` |
+| | `jdkMajor` | select (`discovery`), JDK majors installed on this machine | `17` | `ANDROID_PLUGIN_JDK_MAJOR` |
+| | `buildToolsVersion` | select (`discovery`), build-tools installed on this machine | `35.0.0` | `ANDROID_PLUGIN_BUILD_TOOLS_VERSION` |
 | Emulator and devices | `defaultAvd` | select (`discovery`), every AVD found on this machine | `medium_phone` | `ANDROID_PLUGIN_DEFAULT_AVD` |
-| | `defaultSerial` | text, suggestions | empty | — |
+| | `defaultSerial` | text | empty | — |
 | | `autoStartEmulator` | switch | on | — |
 | | `emulatorArgs` | multiline, one argument per line | empty | — |
 | | `bootTimeoutSeconds` | integer | `180` | — |
-| API and system image | `apiLevel` | text, suggestions | `35` | `ANDROID_PLUGIN_API_LEVEL` |
+| API and system image | `apiLevel` | select (`discovery`), platforms and system images installed on this machine | `35` | `ANDROID_PLUGIN_API_LEVEL` |
 | | `systemImageVariant` | select | `default` | `ANDROID_PLUGIN_SYSTEM_IMAGE_VARIANT` |
 | | `systemImageAbi` | select (empty = host architecture) | auto | `ANDROID_PLUGIN_SYSTEM_IMAGE_ABI` |
 | | `minSdk` | integer | `23` | — |
@@ -123,7 +123,7 @@ That last card decides where the page lives. With **Show in Settings** off, the 
 Two exact Fetch routes back the page's buttons on the host half:
 
 - **Run diagnostic** → `GET /api/android-emulator-helper/status`, the same checks as `android_preflight`, each with its detail and fix hint.
-- **Refresh devices and AVDs** → `GET /api/android-emulator-helper/inventory`, detecting the SDK root, the AVDs stored in the AVD directory (`ANDROID_AVD_HOME`, else `$ANDROID_USER_HOME/avd`, else `~/.android/avd`, merged with the names `emulator -list-avds` adds), connected devices, installed JDKs, system images, platforms and build-tools to populate the fields' suggestions. A record whose payload directory is gone is dropped from both sources. The scan is what lets the default-AVD dropdown list the machine's AVDs even when the emulator cannot be run.
+- **Refresh devices and AVDs** → `GET /api/android-emulator-helper/inventory`, detecting the SDK root, the AVDs stored in the AVD directory (`ANDROID_AVD_HOME`, else `$ANDROID_USER_HOME/avd`, else `~/.android/avd`, merged with the names `emulator -list-avds` adds), connected devices, installed JDKs, system images, platforms and build-tools to populate the discovery dropdowns. A record whose payload directory is gone is dropped from both sources. The scan is what lets the default-AVD dropdown list the machine's AVDs even when the emulator cannot be run.
 
 The page's copy is **not** a route. Every label, hint and placeholder lives in `locale/en.json` and `locale/zh.json`; the host half reads those two files and publishes them as a page-initialization global (`__DSH_ANDROID_EMULATOR_HELPER_LOCALE__`) through the web server's `webserver/index-inject` table, which renders it into `index.html` ahead of the plugin bundle. The browser half therefore reads the copy synchronously at module scope and looks each string up by key — so the page carries no strings of its own, the two languages cannot drift apart, and the first render is already in the right language instead of showing raw keys until a fetch lands. A client bundle cannot read a file of its own package, and the package asset route admits images only, so that injection table is how the copy crosses into the browser.
 
@@ -134,7 +134,7 @@ The original plugin's `userConfig` — the seven variables in the last column ab
 ## Screenshots
 
 All four are real captures of this configuration page — nothing is mocked up —
-taken in DSH harness 0.2.2-rc.1, in the order you scroll it. They are
+taken in DSH harness 0.2.2-rc.5, in the order you scroll it. They are
 1598 × 1588 PNGs of the tightened card rhythm
 (7px above and below a field, a `12px 16px` card, 16px between cards), captured
 in the Chinese locale with the **Plugins** panel open: the first shot opens on
@@ -259,7 +259,7 @@ The direct spawn is a deliberate trade-off: `gradlew`, `adb` and `emulator` beha
 
 ## Releases
 
-Every release is one commit in two places: tagged `vX.Y.Z` on `main` and published to npm from that tag, whose SHA npm records as `gitHead`. The list is at [Releases](https://github.com/zhz8888/dsh-android-emulator-helper/releases) — [`v1.4.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.4.0) is the latest, after [`v1.3.1`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.3.1), [`v1.3.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.3.0), [`v1.2.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.2.0), [`v1.1.3`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.1.3), [`v1.1.2`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.1.2), [`v1.1.1`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.1.1), [`v1.1.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.1.0) and [`v1.0.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.0.0).
+Every release is one commit in two places: tagged `vX.Y.Z` on `main` and published to npm from that tag, whose SHA npm records as `gitHead`. The list is at [Releases](https://github.com/zhz8888/dsh-android-emulator-helper/releases) — [`v1.4.3`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.4.3) is the latest, after [`v1.4.2`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.4.2), [`v1.4.1`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.4.1), [`v1.4.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.4.0), [`v1.3.1`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.3.1), [`v1.3.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.3.0), [`v1.2.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.2.0), [`v1.1.3`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.1.3), [`v1.1.2`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.1.2), [`v1.1.1`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.1.1), [`v1.1.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.1.0) and [`v1.0.0`](https://github.com/zhz8888/dsh-android-emulator-helper/releases/tag/v1.0.0).
 
 **Restart the DSH host process after upgrading.** The package is mounted as a `link:` symlink and Node caches ESM modules for the life of the process, so a change under `lib/` does not take effect until the host restarts — until then the tools keep serving the old code.
 

@@ -13,15 +13,11 @@ import { FIELD_KEYS } from '../lib/settings.js'
 const ROOT = path.dirname(fileURLToPath(new URL('.', import.meta.url)))
 
 /**
- * Mount the plugin on a REAL Cordis context with the REAL tool registry, then
- * dispatch through it.
+ * Mount the plugin on a real Cordis context with the real registry and dispatch
+ * through it (via `pnpm run verify:mount`).
  *
- * The unit tests use a hand-written context stand-in, which pins the plugin's
- * own behaviour but not the harness contract. This harness closes that gap: the
- * registry validates the argument and result schemas for real, the fiber owns
- * `tools.register`, and disposal is exercised through the actual lifecycle.
- *
- * Run with `pnpm run verify:mount`.
+ * Closes the unit tests' stand-in gap: the registry validates schemas for real and
+ * disposal runs through the actual fiber lifecycle.
  */
 
 let failures = 0

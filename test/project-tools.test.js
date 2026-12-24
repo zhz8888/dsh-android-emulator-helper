@@ -18,11 +18,9 @@ import { createRuntime } from '../lib/runtime.js'
  */
 
 /**
- * A runtime rooted at one scratch project.
- *
- * `sdkPath` is pinned to a directory that holds no SDK, so creating a project
- * on a developer machine does not pick up that machine's real SDK for the
- * generated `local.properties`.
+ * A runtime rooted at one scratch project, with `sdkPath` pinned to an empty
+ * directory so creating a project on a developer machine cannot pick up its real
+ * SDK for `local.properties`.
  *
  * @param {string} root - the session workspace.
  * @param {Record<string, {get: () => unknown}>} [config] - extra live settings.
@@ -200,6 +198,24 @@ test('discover reports the variants the application module declares', async () =
   const found = await discover(runtimeAt(root), root)
   assert.equal(found.applicationModule, ':app')
   assert.deepEqual(found.variants, ['freeDebug', 'freeRelease', 'freeStaging', 'paidDebug', 'paidRelease', 'paidStaging'])
+})
+
+test('discover reads a module declared without the colon prefix', async () => {
+  // Gradle accepts `include("mobile")` as the same module as `include(":mobile")`.
+  // Matching only the colon-prefixed spelling dropped the module entirely, and
+  // the build then ran `:app:assembleDebug` against a project with no `app`.
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-nocolon-'))
+  await writeFile(path.join(root, 'settings.gradle.kts'), 'include("mobile")\n', 'utf8')
+  await writeModule(
+    root,
+    'mobile',
+    'plugins { id("com.android.application") }\nandroid { defaultConfig { applicationId = "com.example.mobile" } }\n',
+  )
+
+  const found = await discover(runtimeAt(root), root)
+  assert.deepEqual(found.modules, [':mobile'])
+  assert.equal(found.applicationModule, ':mobile')
+  assert.equal(found.applicationIds[0], 'com.example.mobile')
 })
 
 test('discover falls back to debug when a project declares no build types', async () => {

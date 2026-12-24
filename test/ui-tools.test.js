@@ -23,28 +23,17 @@ import {
 } from '../lib/providers/ui.js'
 
 /**
- * UI automation provider tests: the pure parsers, plus the exact `adb` command
- * every action builds.
- *
- * The UI tools are the only ones whose contract is a *string of shell words*
- * handed to the device, so a unit test that stops at "it returned
- * `{tapped: true}`" proves nothing: rounding, quoting and the duration argument
- * all happen on the way to `adb`. A fake `adb` on `PATH` (the same technique
- * `emulator-start.test.js` uses for `emulator`) records its own argv, which is
- * what the assertions below read.
- *
- * Three assertions deliberately characterize behaviour that the real-device
- * sweep found surprising or wrong: the flattened node record has no `package`
- * (see `NODE_RECORD_KEYS`), `swipe` never reports the duration it used, and a
- * failed `uiautomator dump` silently serves the previous screen. They are
- * pinned so that changing them is a conscious decision, not an accident.
+ * Pin the pure UI parsers and the exact `adb` shell words each action builds: a
+ * result-only assertion proves nothing when rounding, quoting and duration are
+ * on the way to `adb`. The recorded argv is what is asserted. Three surprises
+ * found on a real device are characterized deliberately: no `package` in a
+ * flattened node, `swipe` not reporting its duration, and a failed dump serving
+ * the previous screen.
  */
 
 /**
- * The default `adb devices -l` transcript: one healthy emulator.
- *
- * A serial of `emulator-5554` matters here: it is what the UI providers are
- * given, and `pickDevice` rejects a serial that is absent from this list.
+ * The default `adb devices -l` transcript: one emulator at `emulator-5554`, the
+ * serial the UI providers are given and `pickDevice` requires to be present.
  */
 /**
  * Throwaway trees created by `fakeAdb()` and `adbLessRuntime()`.
@@ -73,13 +62,24 @@ const READY_DEVICES = [
 ].join('\n')
 
 /**
- * The exact own-property shape of one flattened element, in insertion order.
- *
- * `package`, `scrollable`, `checked`, `focused`, `password` and `hint` are
- * present in the raw UI Automator XML but are dropped here, so a caller that
- * needs to know which app owns a node, or whether a container can scroll,
- * cannot get that from this record.
+ * The exact own-property shape and order of a flattened element; `package`,
+ * `scrollable`, `checked`, `focused`, `password` and `hint` are present in the
+ * XML but dropped, so callers cannot learn the owning app or scrollability.
  */
+/**
+ * How long a dump claims the device in the singleton emulation — long enough
+ * to outlive a concurrent fake's start-up jitter, or the overlap would never be
+ * observed.
+ */
+const DUMP_OVERLAP_WINDOW_S = 1
+
+/**
+ * How long a rendezvous dump waits for the other device's dump: long enough to
+ * overlap on a loaded machine, short enough that a serialized implementation
+ * fails in seconds.
+ */
+const RENDEZVOUS_TIMEOUT_S = 5
+
 const NODE_RECORD_KEYS = [
   'index',
   'text',
@@ -99,16 +99,11 @@ const NODE_RECORD_KEYS = [
 ]
 
 /**
- * Install an executable fake `adb` that answers the calls the UI providers make.
- *
- * The script records every invocation, one `ARGV [a] [b] …` line per call, so a
- * test can assert the precise device-shell command instead of inferring it.
- * `screen.xml` is what a *successful* `uiautomator dump` writes; `window.xml` is
- * the device-side file `cat` reads. Whatever dump path the provider passes is
- * mapped onto those two files, which is the only part of the dump not under test.
- *
- * The fake is rendered for the host by `helpers/fake-tool.mjs`: a shell script
- * on POSIX, a Node step script behind a `.cmd` launcher on Windows.
+ * Install a fake `adb` that records each invocation as `ARGV [a] [b] …` so the
+ * exact device command can be asserted. `screen.xml` is what a successful dump
+ * writes, `window.xml` is what `cat` reads, and the provider's dump path is
+ * mapped onto those two — the one part not under test. Rendered per platform by
+ * `helpers/fake-tool.mjs`.
  *
  * @param {{screen?: string, devices?: string, devicesAfterStart?: string, emulatorSteps?: object[], uiAutomator?: boolean, singletonDump?: boolean, imeList?: string, defaultIme?: string, imeRestoreFails?: boolean}} [options]
  *   - the XML the next dump should publish, the device transcripts, the steps
@@ -200,6 +195,23 @@ async function fakeAdb(options = {}) {
     { append: [state('dump-overlaps'), '${DUMP_PATH}'] },
     { exit: 137 },
   ]
+  // The rendezvous variant: the dump announces itself and then waits for the
+  // other device's announcement, so two dumps on two devices are provably in
+  // flight together. A serialized implementation waits out the deadline and
+  // the test's own assertion then fails on the command log, which is the
+  // failure it is meant to report.
+  // Each dump announces itself in a file of its own and then waits for the
+  // OTHER device's announcement. Waiting on the shared file it had just
+  // appended to made the wait a no-op, so a serialized implementation would
+  // have sailed through the rendezvous.
+  const rendezvous = (files, serial, otherSerial) => [
+    { write: [files.owner, '${DUMP_PATH}'] },
+    { append: [state(`dump-started-${serial}`), `${serial}\n`] },
+    { waitFor: { file: state(`dump-started-${otherSerial}`), timeout: RENDEZVOUS_TIMEOUT_S } },
+    { ifContentEquals: [files.owner, '${DUMP_PATH}'], then: publish(files) },
+    { append: [state('dump-overlaps'), '${DUMP_PATH}'] },
+    { exit: 137 },
+  ]
 
   // The read-back and the cleanup are per device as well, for the same reason
   // the dump is.
@@ -255,9 +267,13 @@ async function fakeAdb(options = {}) {
       then: [{ write: [state('dump-displaced'), 'used'] }, { exit: 137 }],
     },
     // One branch per device, so a dump and its read-back stay on that device.
-    ...devices.map(({ serial, files }) => ({
+    ...devices.map(({ serial, files }, index) => ({
       ifArg: [2, serial],
-      then: options.singletonDump ? singleton(files) : publish(files),
+      then: options.rendezvous
+        ? rendezvous(files, serial, devices[(index + 1) % devices.length]?.serial ?? serial)
+        : options.singletonDump
+          ? singleton(files)
+          : publish(files),
     })),
     // A device the fake does not know about still gets a dump, on the shared
     // state.
@@ -421,12 +437,9 @@ async function fakeAdb(options = {}) {
       else await rm(path.join(stateDir, 'dump-killed'), { force: true })
     },
     /**
-     * Make the NEXT dump be displaced by another dump, and only that one.
-     *
-     * The device-side dump is a singleton, so a second dump ends the running
-     * one and the loser sees adb exit 137 with no output. The marker is
-     * consumed by the attempt that reads it, so the retry that follows finds
-     * the device free — the recovery the provider promises.
+     * Make the next dump be displaced (and only that one): the device-side dump is a
+     * singleton, so a second dump ends the first with adb exit 137. The marker is
+     * consumed by the attempt that reads it, so the retry finds the device free.
      */
     displaceDump: async (displaced) => {
       const marker = path.join(stateDir, 'dump-displaced')
@@ -478,18 +491,11 @@ async function waitFor(probe, timeoutMs = 15_000) {
 }
 
 /**
- * A runtime whose environment cannot resolve an `adb` at all.
- *
- * `sdkPath` points at an empty directory, so the SDK probe finds nothing, and
- * `PATH` is reduced to that same empty directory, so the platform's own
- * `which`/`where` answer nothing either. `android_ui_status` must report the
- * missing tool instead of throwing; the caller then asks the caller to fix the
- * SDK rather than mis-reading the failure as "no device".
- *
- * The one thing this cannot switch off is the plugin's last-resort SDK scan: on
- * a machine that has an SDK installed the scan still finds its `adb`, which is
- * the right behaviour for the plugin and the reason the test checks for it
- * before asserting.
+ * A runtime that cannot resolve an `adb` at all: `sdkPath` and `PATH` both point
+ * at an empty directory, so the SDK probe and `which`/`where` answer nothing
+ * and `android_ui_status` must report the missing tool. The plugin's last-resort
+ * SDK scan still finds a real SDK's `adb` on such a machine, which the test
+ * checks before asserting.
  *
  * @returns {Promise<object>} the runtime.
  */
@@ -927,9 +933,18 @@ test('two concurrent describes of one device both succeed', async () => {
 test('describes of two different devices still run in parallel', async () => {
   // The lock is per device and not global: a dump on one emulator must not
   // wait for a dump on another one.
+  //
+  // The overlap is proven by a rendezvous rather than by a sleep window. Each
+  // dump announces itself and then waits for the other one to announce itself,
+  // so a serialized implementation cannot pass: it would wait out the deadline
+  // and the second dump would never start before the first one's cleanup. A
+  // fixed window was the earlier shape and it flaked — on a loaded machine the
+  // two child processes did not always start within it, and the test then
+  // reported a serialization that was not there.
   const harness = await fakeAdb({
     screen: SCREEN,
     singletonDump: true,
+    rendezvous: true,
     devices: [
       'List of devices attached',
       'emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:1',
@@ -937,23 +952,13 @@ test('describes of two different devices still run in parallel', async () => {
       '',
     ].join('\n'),
   })
-  const firstPromise = describe(harness.rt, { serial: 'emulator-5554' })
-  const secondPromise = describe(harness.rt, { serial: 'emulator-5556' })
-  let first
-  let second
-  try {
-    // Both fake dumps must reach their ready marker before either is released.
-    // A global lock would keep the second one from ever starting, so the wait
-    // for two markers is the explicit barrier that proves they ran in parallel.
-    const ready = await waitFor(async () => {
-      const paths = await harness.dumpReady()
-      return paths.length >= 2 ? paths : undefined
-    })
-    assert.equal(new Set(ready).size, 2, 'one waiting dump is expected per device')
-  } finally {
-    await harness.releaseDumps()
-  }
-  ;[first, second] = await Promise.all([firstPromise, secondPromise])
+  // Both fake dumps announce themselves and wait for the other device's
+  // announcement inside the fake, so Promise.all cannot settle until both were
+  // in flight together. A global lock makes the rendezvous time out instead.
+  const [first, second] = await Promise.all([
+    describe(harness.rt, { serial: 'emulator-5554' }),
+    describe(harness.rt, { serial: 'emulator-5556' }),
+  ])
   assert.equal(first.device.serial, 'emulator-5554')
   assert.equal(second.device.serial, 'emulator-5556')
   assert.equal(first.elements.length, 6)
@@ -1014,7 +1019,7 @@ test('resolve skips nodes without bounds', async () => {
 })
 
 test('resolve reports a clean error for no match and for an empty query', async () => {
-  const { rt } = await fakeAdb({ screen: SCREEN })
+  const { rt, argv } = await fakeAdb({ screen: SCREEN })
   await assert.rejects(
     () => resolve(rt, { query: 'zzz-absent', serial: 'emulator-5554' }),
     (error) => {
@@ -1022,8 +1027,12 @@ test('resolve reports a clean error for no match and for an empty query', async 
       return true
     },
   )
+  // An empty query can never match, so it is refused before the screen is
+  // dumped: the dump is the expensive half of the call.
+  const before = (await argv()).length
   await assert.rejects(() => resolve(rt, { query: '', serial: 'emulator-5554' }), /must not be empty/)
   await assert.rejects(() => resolve(rt, { query: '   ', serial: 'emulator-5554' }), /must not be empty/)
+  assert.equal((await argv()).length, before, 'an empty query must not dump the screen')
 })
 
 test('tap rounds fractional coordinates for adb and reports what was sent', async () => {

@@ -8,27 +8,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ROOT, loadBundle } from './helpers/load-bundle.mjs'
 
 /**
- * Render the plugin's configuration page with real React.
- *
- * The form is the artifact a port most easily gets wrong: a missing dictionary
- * key, a field the host never sends, an `inject` face that does not match what
- * the slot renderer calls, or an uncontrolled input. Rendering it through
- * `react-dom/server` turns all of those into a failing test instead of a broken
- * plugin page.
- *
- * The same suite covers the optional Settings entry: with the page's own switch
- * off the mount must touch the Settings surface not at all, and with it on the
- * bundle must register a `settings.section` entry and its
- * `settings.section.icon` contribution, then dispose both when it goes off
- * again.
- *
- * React is real. `@deepseek-ai/dsh-client-ui-primitives` is doubled, because the
- * shipped package is a browser bundler input (`*.module.css`, `simple-icons`,
- * `zustand/vanilla`) that plain Node cannot import; the double mirrors the
- * documented contract. See `test/helpers/primitives-double.mjs`.
- *
- * The render runs in a child process so the JSON report is not polluted by
- * anything else the module graph prints.
+ * Render the plugin's configuration page with real React and `react-dom/server`
+ * so a missing dictionary key, an unregistered inject face or an uncontrolled
+ * input fails a test instead of shipping a broken page. With the page's switch
+ * off no Settings slot is touched; with it on, a `settings.section` entry and its
+ * icon are registered and disposed on switch-off. The primitives are doubled
+ * (shipped package is a browser bundler input), and the render runs in a child
+ * process to keep the JSON report clean.
  */
 
 const run = promisify(execFile)
@@ -224,29 +210,58 @@ test('the switch sits in a right-hand column, with its label and hint on the lef
   )
 })
 
-test('every dropdown shares one chevron, including the SDK suggestion inputs', () => {
-  // Three kinds of control offer a list: the two fixed selects, the
-  // discovery AVD dropdown and the four suggestion-backed text inputs. They
-  // all render through one wrapper, so the SDK group's datalist inputs can
-  // no longer look different from the selects in the other groups.
+test('dropdowns share one chevron; text and number inputs are plain', () => {
+  // Every control that offers a list is now a real dropdown: the two fixed
+  // selects and the four discovery dropdowns (default AVD, JDK major,
+  // build-tools version and API level) all render through one wrapper. No
+  // text or number input offers a list, so none carries a chevron or datalist.
   const wrappers = report.markup.match(/<span class="aemh_selectWrap">/g) ?? []
   const chevrons = report.markup.match(/<svg class="aemh_chevron"/g) ?? []
-  assert.equal(wrappers.length, 7, 'two selects, one discovery dropdown, four suggestion inputs')
-  assert.equal(chevrons.length, wrappers.length, 'one chevron per framed control')
+  assert.equal(wrappers.length, 6, 'two selects and four discovery dropdowns')
+  assert.equal(chevrons.length, wrappers.length, 'one chevron per dropdown')
   assert.match(report.markup, /<path d="M4 6l4 4 4-4"><\/path>/, 'the chevron is a stroked inline SVG path')
+  assert.equal((report.markup.match(/<datalist/g) ?? []).length, 0, 'no datalist remains')
 
-  // The four suggestion fields keep their free-text input and datalist, but
-  // now carry the same chevron. Before discovery answers their option lists
-  // are empty, so the arrow must follow the declared `suggest` source rather
-  // than the live suggestion count.
-  assert.equal((report.markup.match(/aemh_hasSuggest/g) ?? []).length, 4)
-  assert.equal((report.markup.match(/<datalist/g) ?? []).length, 4)
-  for (const label of ['JDK major version', 'Build-tools version', 'Android API level', 'Default device serial']) {
+  // The three version fields are pick-only dropdowns: the user picks one of
+  // the versions this machine actually has and cannot type an arbitrary value.
+  for (const [label, value] of [
+    ['JDK major version', '17'],
+    ['Build-tools version', '35.0.0'],
+    ['Android API level', '35'],
+  ]) {
     const field = fieldMarkup(report.markup, label)
     assert.ok(field, `missing field frame for ${label}`)
-    assert.match(field, /aemh_hasSuggest/, `${label} keeps its suggestion input`)
+    assert.match(field, /<select /, `${label} is a pick-only dropdown`)
+    assert.doesNotMatch(field, /<input/, `${label} is not a free-text input`)
     assert.match(field, /<svg class="aemh_chevron"/, `${label} shows the shared chevron`)
-    assert.match(field, /<datalist/, `${label} still owns a datalist`)
+    assert.match(
+      field,
+      new RegExp(`<option value="${value}" selected=""`),
+      `${label} shows the saved value as a selected option`,
+    )
+  }
+
+  // Default device serial is a plain text input again: no chevron, no
+  // datalist, no candidate list to type into.
+  const serial = fieldMarkup(report.markup, 'Default device serial')
+  assert.match(serial, /<input /, 'default serial is a plain input')
+  assert.doesNotMatch(serial, /<svg class="aemh_chevron"/, 'default serial has no chevron')
+  assert.doesNotMatch(serial, /<datalist/, 'default serial has no datalist')
+})
+
+test('number inputs take the short width', () => {
+  // Number fields do not need the whole column; they carry the short class
+  // that caps them at 200px, the way the sibling ios-simulator page does.
+  for (const label of [
+    'Emulator boot timeout (seconds)',
+    'Default minSdk',
+    'Gradle build timeout (seconds)',
+    'Default logcat lines',
+  ]) {
+    const field = fieldMarkup(report.markup, label)
+    assert.ok(field, `missing field frame for ${label}`)
+    assert.match(field, /aemh_control aemh_short/, `${label} carries the short class`)
+    assert.match(field, /type="number"/, `${label} is a number input`)
   }
 })
 
@@ -362,12 +377,9 @@ test('no unresolved dictionary key leaks into the markup', () => {
 })
 
 /**
- * The two states the markup assertions above cannot see.
- *
- * `render-page.mjs` doubles the primitives faithfully, which is what a page has
- * to render against. These mounts need the opposite: a shared model carrying only
- * the documented API (the shipped class keeps its helpers private), and a model
- * that cannot be built at all.
+ * Cover the two states the markup assertions cannot see: a shared model with
+ * only the documented API (the shipped class keeps its helpers private), and a
+ * model that cannot be constructed at all.
  */
 
 /** The shared form scope the page binds to; the client reads only its public snapshot. */
@@ -377,12 +389,9 @@ function fakeScope() {
 }
 
 /**
- * A `SettingsFormModel` carrying only the documented API.
- *
- * The shipped class declares `stored` and `sectionValue` private, so this double
- * is what a primitives release that renamed them would look like — and the page
- * used to read them anyway, through an `unknown` assertion the type gate cannot
- * follow.
+ * A `SettingsFormModel` that exposes only the documented API, as a primitives
+ * release that renamed the private helpers would — the page used to read those
+ * through an `unknown` assertion the type gate cannot follow.
  */
 class PublicOnlyModel {
   constructor(scope, specs) {
@@ -428,12 +437,9 @@ function settingsTextField(field) {
 }
 
 /**
- * Mount the real `apply` over a browser context that records its registrations.
- *
- * Every service is the minimum the half touches; the shared model comes from
- * `primitives`, which is what the test varies. The registrations are held as a
- * list because a mount makes more than one once the optional Settings entry is
- * enabled, so the plugin-page entry is looked up by its slot name.
+ * Mount the real `apply` over a browser context that records its registrations
+ * as a list, so the plugin-page entry can be found by slot name once the optional
+ * Settings entry adds more than one.
  */
 function mountWith(primitives) {
   const record = { registrations: [], pluginPage: undefined, warnings: [], applyError: undefined }
@@ -506,7 +512,10 @@ test('a model that cannot be built leaves a readable page instead of no page', (
   // The constructor takes the first projection, so it is the one step a
   // primitives release can break. Failing it must not take the client half — and
   // with it the whole plugin page — down.
-  const record = mountWith({ SettingsFormModel: ThrowingModel })
+  // The fixture has to carry the text-field spec too: `Controller` builds every
+  // field's spec before it constructs the model, so a primitives module without
+  // `settingsTextField` throws there and the constructor under test never runs.
+  const record = mountWith({ SettingsFormModel: ThrowingModel, settingsTextField })
   assert.equal(record.applyError, undefined, 'apply must not throw when the shared model cannot be built')
   assert.equal(record.warnings.length, 1, 'the failure is logged')
   assert.ok(record.pluginPage !== undefined, 'a page must still be registered')

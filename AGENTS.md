@@ -18,7 +18,7 @@ on purpose — the browser bundle is written, not generated.
 
 ```bash
 pnpm install                 # the peers, react/react-dom and the type toolchain
-pnpm test                    # 428 tests (419 pass, 0 fail, 9 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
+pnpm test                    # 431 tests (422 pass, 0 fail, 9 skipped on Windows): unit, settings projection, parsers, render, routes, gate checks
 pnpm run check               # test + check-bundle + verify-mount + the type gate
 pnpm run typecheck           # tsc --noEmit over the host half and the browser half
 pnpm run verify:mount        # real Cordis Context + real ToolRuntime, all 23 tools dispatched
@@ -150,14 +150,14 @@ is the page order, and the group's `id` is also its dictionary namespace:
 | Group | Field | Kind | Default | Legacy environment variable |
 |---|---|---|---|---|
 | `sdk` | `sdkPath` | text | `""` | `ANDROID_PLUGIN_SDK_PATH` |
-| `sdk` | `jdkMajor` | text | `"17"` | `ANDROID_PLUGIN_JDK_MAJOR` |
-| `sdk` | `buildToolsVersion` | text | `"35.0.0"` | `ANDROID_PLUGIN_BUILD_TOOLS_VERSION` |
+| `sdk` | `jdkMajor` | discovery | `"17"` | `ANDROID_PLUGIN_JDK_MAJOR` |
+| `sdk` | `buildToolsVersion` | discovery | `"35.0.0"` | `ANDROID_PLUGIN_BUILD_TOOLS_VERSION` |
 | `emulator` | `defaultAvd` | discovery | `"medium_phone"` | `ANDROID_PLUGIN_DEFAULT_AVD` |
 | `emulator` | `defaultSerial` | text | `""` | — |
 | `emulator` | `autoStartEmulator` | boolean | `true` | — |
 | `emulator` | `emulatorArgs` | multiline | `""` | — |
 | `emulator` | `bootTimeoutSeconds` | number | `180` | — |
-| `image` | `apiLevel` | text | `"35"` | `ANDROID_PLUGIN_API_LEVEL` |
+| `image` | `apiLevel` | discovery | `"35"` | `ANDROID_PLUGIN_API_LEVEL` |
 | `image` | `systemImageVariant` | select | `"default"` | `ANDROID_PLUGIN_SYSTEM_IMAGE_VARIANT` |
 | `image` | `systemImageAbi` | select | `""` | `ANDROID_PLUGIN_SYSTEM_IMAGE_ABI` |
 | `image` | `minSdk` | number | `23` | — |
@@ -241,10 +241,12 @@ A third client-side idea is the **`discovery` field kind**: a dropdown whose
 options come from the discovery list its `suggest` names rather than from the
 field table, so the host declares no `options` and the page fills the control
 from the inventory route. The kind itself is still declared on both sides and
-compared by the gate — only the option values are runtime data. The default AVD
-is the field that uses it, and the page reads the inventory once when it opens,
+compared by the gate — only the option values are runtime data. Four fields use
+it: the default AVD, the JDK major, the build-tools version and the API level.
+Each is a pick-only dropdown, so the user cannot hand-type a version this
+machine does not have, and the page reads the inventory once when it opens,
 because a dropdown that stays empty until the user finds the refresh button is
-not a list of this machine's AVDs.
+not a list of this machine's SDKs and AVDs.
 
 What the bundle may `require` is a run-time rule, not a build-time import
 graph. The shell's module table answers a platform seed word, an
@@ -529,7 +531,7 @@ and the order is the order they are displayed. The four live in `assets/` under
 in the Plugins panel of DSH, in the order it scrolls — never a mock-up, and
 never a shot of a build that was not captured from the running page. They were
 captured on the plugin row's own page — the page the row's **Configure** control
-opens — in DSH 0.2.2-rc.1, so the placement they show is the one the plugin
+opens — in DSH 0.2.2-rc.5, so the placement they show is the one the plugin
 uses today.
 
 The READMEs embed the same four files, so a rename lands in three places at once;
@@ -686,7 +688,7 @@ do not match the runtime API.
 `pnpm run check` is the definition of done: the unit and render suites, then the
 consistency gate, then the mount, then the type gate. `pnpm test` alone is not
 enough — it cannot see the host↔client drift the gate exists for, and it cannot
-see a type error at all. The suite is 428 tests: 419 pass, 0 fail, and 9 are
+see a type error at all. The suite is 431 tests: 422 pass, 0 fail, and 9 are
 skipped on a Windows host (enumerated below).
 
 | Layer | Command | What it proves |
