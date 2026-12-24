@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -124,6 +125,17 @@ test('buildApp defaults to the application module and its application id', async
   assert.equal(report.task, ':app:assembleDebug')
   assert.equal(report.applicationId, 'com.example.app')
   assert.ok(report.apkPath?.endsWith('app-debug.apk'))
+})
+
+test('buildApp reports the SHA-256 of the APK it selected', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-sha-'))
+  await writeFile(path.join(root, 'settings.gradle.kts'), 'include(":app")\n', 'utf8')
+  await moduleDir(root, 'app', 'android { defaultConfig { applicationId = "com.example.app" } }\n', true)
+  await fakeGradle(root)
+
+  const report = await buildApp(runtimeAt(root, path.join(root, 'data')), {})
+  assert.equal(report.apkSha256, createHash('sha256').update('apk').digest('hex'))
+  assert.equal(report.apkPath !== undefined, true)
 })
 
 test('buildApp refuses a non-positive timeoutMs instead of killing Gradle at once', async () => {
@@ -310,6 +322,7 @@ test('buildApp reports candidates instead of guessing an ambiguous flavor APK', 
   assert.equal(report.ok, true)
   assert.equal(report.apkPath, undefined)
   assert.deepEqual([...(report.apkCandidates ?? [])].sort(), expected.sort())
+  assert.equal(report.apkSha256, undefined)
 })
 
 test('buildApp picks the flavored APK the discovered variant names', async () => {
