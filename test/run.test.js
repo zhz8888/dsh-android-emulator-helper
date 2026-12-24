@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
+import { mkdtemp, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { brief, callTimeoutMs, run, runBytes } from '../lib/util/run.js'
@@ -164,6 +166,35 @@ test('a grandchild holding stdout does not keep the call pending', { skip: !POSI
   const elapsed = Date.now() - started
   assert.equal(out.code, 0)
   assert.ok(elapsed < 2_000, `close waits for the inherited pipe; run() must bound that wait: ${elapsed}ms`)
+})
+
+test('a timed-out command signals its whole process group, not just the direct child', { skip: !POSIX, timeout: 10_000 }, async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'aemh-pgroup-'))
+  const pidFile = path.join(dir, 'grandchild.pid')
+  const script = 'sleep 30 & echo $! > ' + JSON.stringify(pidFile) + '; wait'
+  const out = await run(['/bin/sh', '-c', script], { timeout: 200 })
+  assert.equal(out.timed, true)
+  const pid = Number((await readFile(pidFile, 'utf8')).trim())
+  assert.ok(pid > 0, 'the shell recorded the grandchild pid')
+  const alive = () => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  try {
+    const deadline = Date.now() + 3_000
+    while (Date.now() < deadline && alive()) await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(alive(), false, 'the grandchild must not survive the timeout')
+  } finally {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
 })
 
 test('runBytes keeps the raw stdout bytes that run() would decode', async () => {

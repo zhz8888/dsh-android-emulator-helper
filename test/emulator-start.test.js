@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRuntime } from '../lib/runtime.js'
@@ -354,6 +354,35 @@ test('a timed-out start kills the wrapped emulator, not just its launcher', { sk
     assert.equal(await waitForGone(pid, 10_000), true, 'the emulator behind the launcher must be terminated')
   } finally {
     await killRecordedPid(pidFile)
+  }
+})
+
+test('a timed-out POSIX start kills a grandchild the emulator wrapper started', { skip: process.platform === 'win32', timeout: 30_000 }, async () => {
+  // The same tree kill as the Windows wrapper case, for hosts where the
+  // emulator is a shell script: the child is spawned detached into its own
+  // process group, so a timeout can signal the whole group and not just the
+  // wrapper the provider holds.
+  const binDir = await mkdtemp(path.join(tmpdir(), 'aemh-tree-posix-'))
+  const pidFile = path.join(binDir, 'emulator.pid')
+  const childPidFile = path.join(binDir, 'emulator-child.pid')
+  await writeFile(
+    path.join(binDir, 'emulator'),
+    ['#!/bin/sh', 'if [ "$1" = "-list-avds" ]; then echo Fake_AVD; exit 0; fi', `echo $$ > '${pidFile}'`, 'sleep 60 &', `echo $! > '${childPidFile}'`, 'wait', ''].join('\n'),
+    'utf8',
+  )
+  await chmod(path.join(binDir, 'emulator'), 0o755)
+  const { rt } = await fakeRuntime({ binDir, config: { bootTimeoutSeconds: { get: () => 1 } } })
+  try {
+    await assert.rejects(() => startEmulator(rt, {}), /was terminated/)
+    const pid = await readPid(pidFile)
+    const childPid = await readPid(childPidFile)
+    assert.ok(pid > 0, 'the fake emulator must report its pid')
+    assert.ok(childPid > 0, 'the wrapper must report its grandchild pid')
+    assert.equal(await waitForGone(pid, 10_000), true)
+    assert.equal(await waitForGone(childPid, 10_000), true, 'the grandchild must be terminated with the group')
+  } finally {
+    await killRecordedPid(pidFile)
+    await killRecordedPid(childPidFile)
   }
 })
 
