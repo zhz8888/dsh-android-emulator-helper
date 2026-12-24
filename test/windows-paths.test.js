@@ -305,12 +305,47 @@ test('the child PATH keeps the system directories even without a caller PATH', a
 // The JDK
 // ---------------------------------------------------------------------------
 
+/**
+ * Write the two executables that make a directory a JDK.
+ *
+ * `java` alone is a JRE: the resolver requires `javac` as well, so a fixture
+ * that creates only the interpreter is not a JDK at all.
+ *
+ * @param {string} home - the JDK home directory to populate.
+ * @returns {Promise<void>} resolves once both files exist.
+ */
+async function writeJdkBinaries(home) {
+  await mkdir(path.join(home, 'bin'), { recursive: true })
+  const suffix = process.platform === 'win32' ? '.exe' : ''
+  await writeFile(path.join(home, 'bin', `java${suffix}`), '')
+  await writeFile(path.join(home, 'bin', `javac${suffix}`), '')
+}
+
+test('a directory with only java and no javac is not accepted as a JDK', async (t) => {
+  const dir = await scratch(t)
+  const jre = path.join(dir, 'jre-21')
+  await mkdir(path.join(jre, 'bin'), { recursive: true })
+  await writeFile(path.join(jre, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), '')
+  const rt = runtime({ env: { JAVA_HOME: jre } })
+  const info = await javaHomeInfo(rt)
+  assert.notEqual(info.home, jre, 'a JRE without javac must not be used as the build JDK')
+})
+
+test('a JDK older than 17 is not used even when JAVA_HOME names it', async (t) => {
+  const dir = await scratch(t)
+  const jdk = path.join(dir, 'jdk-11')
+  await writeJdkBinaries(jdk)
+  const rt = runtime({ env: { JAVA_HOME: jdk } })
+  const info = await javaHomeInfo(rt)
+  assert.notEqual(info.home, jdk, 'a JDK below the minimum build version must not be selected')
+})
+
 test('the JDK in use is reported next to the one that was asked for', async (t) => {
   const dir = await scratch(t)
   const jdk = path.join(dir, 'jdk-21')
-  await mkdir(path.join(jdk, 'bin'), { recursive: true })
-  // The interpreter has to exist for the JDK to count; the contents do not.
-  await writeFile(path.join(jdk, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), '')
+  // The interpreter and the compiler have to exist for the JDK to count; the
+  // contents do not.
+  await writeJdkBinaries(jdk)
   const rt = runtime({ env: { JAVA_HOME: jdk } })
   const info = await javaHomeInfo(rt)
   assert.equal(info.home, jdk)
@@ -322,8 +357,7 @@ test('the JDK in use is reported next to the one that was asked for', async (t) 
 test('a JDK of the requested major is reported as an exact match', async (t) => {
   const dir = await scratch(t)
   const jdk = path.join(dir, 'jdk-17')
-  await mkdir(path.join(jdk, 'bin'), { recursive: true })
-  await writeFile(path.join(jdk, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), '')
+  await writeJdkBinaries(jdk)
   const rt = runtime({ env: { JAVA_HOME: jdk } })
   const info = await javaHomeInfo(rt)
   assert.equal(info.home, jdk)
@@ -334,8 +368,7 @@ test('a JDK of the requested major is reported as an exact match', async (t) => 
 test('a jdkMajor that is not a bare major still names the JDK in use', async (t) => {
   const dir = await scratch(t)
   const jdk = path.join(dir, 'jdk-17')
-  await mkdir(path.join(jdk, 'bin'), { recursive: true })
-  await writeFile(path.join(jdk, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), '')
+  await writeJdkBinaries(jdk)
   // "17.0.2" is a full version, not a bare major. Comparing the raw string
   // numerically compares NaN, and every comparison against NaN is false, so
   // the JDK that IS major 17 was never recognised as the one that was asked
@@ -350,8 +383,7 @@ test('a jdkMajor that is not a bare major still names the JDK in use', async (t)
 test('a jdkMajor that names no major is never reported as an exact match', async (t) => {
   const dir = await scratch(t)
   const jdk = path.join(dir, 'jdk-21')
-  await mkdir(path.join(jdk, 'bin'), { recursive: true })
-  await writeFile(path.join(jdk, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), '')
+  await writeJdkBinaries(jdk)
   // The setting names no version at all, so no JDK can be the one that was
   // asked for. Echoing the setting back made the report claim an exact match
   // for a JDK that had never been resolved.

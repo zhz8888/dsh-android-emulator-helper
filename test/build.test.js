@@ -220,6 +220,26 @@ test('buildApp reads the real package name from the built APK', async () => {
   assert.equal(report.applicationIdNote, undefined)
 })
 
+test('buildApp treats a blank applicationId argument as absent and still reads the APK id', async () => {
+  // A blank override is not a package id. It must not become the reported id
+  // or suppress reading the id AGP actually wrote into the APK.
+  const root = await mkdtemp(path.join(tmpdir(), 'aemh-blankid-'))
+  await writeFile(path.join(root, 'settings.gradle.kts'), 'include(":app")\n', 'utf8')
+  await moduleDir(root, 'app', 'android { defaultConfig { applicationId = "com.example.base" } }\n', true)
+  await fakeGradle(root)
+  const data = path.join(root, 'data')
+  await fakeAapt2(data, [
+    { out: "package: name='com.example.base.debug' versionCode='1' versionName='1.0'" },
+    { exit: 0 },
+  ])
+  const rt = runtimeAt(root, data)
+  for (const applicationId of ['', '   ']) {
+    const report = await buildApp(rt, { applicationId })
+    assert.equal(report.applicationId, 'com.example.base.debug', JSON.stringify(applicationId))
+    assert.equal(report.applicationIdSource, 'apk', JSON.stringify(applicationId))
+  }
+})
+
 test('buildApp says when aapt2 is missing and the id comes from the build script', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'aemh-noaapt-'))
   await writeFile(path.join(root, 'settings.gradle.kts'), 'include(":app")\n', 'utf8')
